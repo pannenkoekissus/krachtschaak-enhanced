@@ -167,9 +167,14 @@ const Tournament: React.FC<TournamentProps> = ({
         };
     }, []);
 
+    const isHost = activeTournament?.hostUid === userId;
+    const players = Object.values(activeTournament?.players || {}) as TournamentPlayer[];
+    const myPlayer = players.find(p => p.playerId === myPlayerId);
+    const isActivePlayer = !!myPlayer && !myPlayer.withdrawn;
+
     // AUTO-WARP LOGIC: Listen for new pairings involving me
     useEffect(() => {
-        if (!activeTournament || !myPlayerId) return;
+        if (!activeTournament || !isActivePlayer) return;
 
         const currentRound = activeTournament.currentRound;
         const pairings = activeTournament.rounds?.[currentRound]?.pairings || {};
@@ -183,10 +188,8 @@ const Tournament: React.FC<TournamentProps> = ({
                 }
             }
         });
-    }, [activeTournament, myPlayerId, onGameStart]);
+    }, [activeTournament, isActivePlayer, myPlayerId, onGameStart]);
 
-    const isHost = activeTournament?.hostUid === userId;
-    const players = Object.values(activeTournament?.players || {}) as TournamentPlayer[];
     const currentRound = activeTournament?.currentRound || 0;
     const currentRoundData = activeTournament?.rounds?.[currentRound] || null;
     const currentPairings = Object.values(currentRoundData?.pairings || {}) as TournamentPairing[];
@@ -760,7 +763,7 @@ const Tournament: React.FC<TournamentProps> = ({
                     {(() => {
                         const myActive = tournaments.filter(t => {
                             const isHost = t.hostUid === userId;
-                            const isPlayer = t.players && Object.values(t.players).some((p: any) => p.uid === userId);
+                            const isPlayer = t.players && Object.values(t.players).some((p: any) => p.uid === userId && !p.withdrawn);
                             return (isHost || isPlayer) && t.status !== 'finished';
                         });
 
@@ -1459,7 +1462,7 @@ const Tournament: React.FC<TournamentProps> = ({
                                     Delete
                                 </button>
                             )}
-                            {myPlayerId && activeTournament.status !== 'finished' && !players.find(p => p.playerId === myPlayerId)?.withdrawn && (
+                            {isActivePlayer && activeTournament.status !== 'finished' && (
                                 <button
                                     onClick={handleWithdraw}
                                     className="px-4 py-2 bg-red-900/50 hover:bg-red-800/50 text-red-200 border border-red-700/50 rounded-lg font-semibold transition-colors text-sm"
@@ -1467,7 +1470,7 @@ const Tournament: React.FC<TournamentProps> = ({
                                     Withdraw
                                 </button>
                             )}
-                            {myPlayerId && activeTournament.status !== 'finished' && players.find(p => p.playerId === myPlayerId)?.withdrawn && (
+                            {myPlayerId && activeTournament.status !== 'finished' && myPlayer?.withdrawn && (
                                 <button
                                     onClick={handleRejoin}
                                     className="px-4 py-2 bg-green-900/50 hover:bg-green-800/50 text-green-200 border border-green-700/50 rounded-lg font-semibold transition-colors text-sm"
@@ -1514,12 +1517,11 @@ const Tournament: React.FC<TournamentProps> = ({
                                     {isHost && (
                                         <button
                                             onClick={() => {
-                                                const participating = players.some(p => p.uid === userId);
-                                                toggleHostParticipation(activeTournament.id, userId, displayName, !participating);
+                                                toggleHostParticipation(activeTournament.id, userId, displayName, !isActivePlayer);
                                             }}
                                             className="text-xs px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded border border-gray-600 font-bold transition-colors"
                                         >
-                                            {players.some(p => p.uid === userId) ? '🚶 Leave' : '🎮 Join'}
+                                            {isActivePlayer ? '🚶 Leave' : '🎮 Join'}
                                         </button>
                                     )}
                                 </div>
@@ -1687,8 +1689,8 @@ const Tournament: React.FC<TournamentProps> = ({
                                                                     <button onClick={() => handleSetResult(pairing, '0-1')} className="text-[10px] px-2 py-1 bg-gray-600 hover:bg-gray-500 rounded font-bold">0-1</button>
                                                                 </div>
                                                             )}
-                                                            {/* Players can enter their own game */}
-                                                            {pairing.status === 'playing' && pairing.gameId && (pairing.white === myPlayerId || pairing.black === myPlayerId) && (
+                                                            {/* Active players can enter their own game */}
+                                                            {isActivePlayer && pairing.status === 'playing' && pairing.gameId && (pairing.white === myPlayerId || pairing.black === myPlayerId) && (
                                                                 <button
                                                                     onClick={() => {
                                                                         const myColor = pairing.white === myPlayerId ? Color.White : Color.Black;

@@ -325,7 +325,7 @@ export const listActiveTournaments = async (userId?: string): Promise<Tournament
     return Object.values(data).filter((t: any) => {
         if (!t.isPrivate) return true;
         if (userId && t.hostUid === userId) return true;
-        // Also include if I am a player in it
+        // Also include if I am a player in it (including withdrawn, so it still appears in Joined)
         return userId && t.players && Object.values(t.players).some((p: any) => p.uid === userId);
     }) as TournamentData[];
 };
