@@ -66,7 +66,10 @@ jobs:
       - name: Install dependencies
         run: |
           npm install
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          # Pin op Capacitor 8 (AGP 8.13 / Gradle 8.14.3), passend bij de 8.x plugins in package.json.
+          # Zonder versie installeert npm Capacitor 9 (AGP 9 / Gradle 9.8.2), waardoor
+          # kotlin-android en compileSdk van de plugins het build doen mislukken.
+          npm install --save-exact @capacitor/core@8.7.2 @capacitor/cli@8.7.2 @capacitor/android@8.7.2
 
       - name: Build Web App
         env:
