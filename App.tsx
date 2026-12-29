@@ -2594,9 +2594,24 @@ const App: React.FC = () => {
         if (takebackOffer && takebackOffer !== acceptingPlayer) {
             const prev = previousState || currentGameState.previousState;
             if (prev) {
-                const isRealtime = prev.timerSettings && 'initialTime' in prev.timerSettings;
+                const isRealtime = !!(prev.timerSettings && 'initialTime' in prev.timerSettings);
+
+                // Commit the time that elapsed while the takeback offer was pending
+                // against the clock that was actually running (the side to move).
+                let restoredPlayerTimes = prev.playerTimes;
+                if (isRealtime && prev.playerTimes && currentGameState.playerTimes && typeof currentGameState.turnStartTime === 'number') {
+                    const now = gameMode === 'local' ? Date.now() : Date.now() + serverOffset;
+                    const elapsedSeconds = Math.max(0, now - currentGameState.turnStartTime) / 1000;
+                    const clockColor = currentGameState.turn;
+                    restoredPlayerTimes = {
+                        ...prev.playerTimes,
+                        [clockColor]: Math.max(0, currentGameState.playerTimes[clockColor] - elapsedSeconds),
+                    };
+                }
+
                 const restoredState: GameState = {
                     ...prev,
+                    playerTimes: restoredPlayerTimes,
                     takebackOffer: null,
                     previousState: prev.previousState || null,
                     turnStartTime: isRealtime ? (gameMode === 'local' ? Date.now() : (window.firebase.database.ServerValue.TIMESTAMP as any)) : null,
