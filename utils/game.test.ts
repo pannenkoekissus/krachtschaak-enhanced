@@ -8,6 +8,8 @@ import {
     resolveMove,
     createEngineMoveRecord,
     isPromotionMove,
+    fenToBoard,
+    isKingInCheck,
 } from './game';
 
 const piece = (
@@ -202,6 +204,35 @@ describe('move records and replay', () => {
         );
 
         expect(record.isEnPassant).toBe(true);
+    });
+});
+
+describe('engine king-safety regression', () => {
+    it('does not remove a non-en-passant piece for the diagonal pawn power move', async () => {
+        const { MutableBoard } = await import('../engine');
+        const fen = '5rk1/pP[p,p,0]p1nppp/8/4pn[n,p,0]2/1P6/2q[q,n,0]1BP[p,b,0]2/5P1P/R2QKB1R w KQ - 2 19';
+        const parsed = fenToBoard(fen);
+        expect(parsed).not.toBeNull();
+        if (!parsed) return;
+
+        const move = {
+            from: { row: 5, col: 5 },
+            to: { row: 2, col: 2 },
+            piece: PieceType.Pawn,
+            color: Color.White,
+            isForcePower: true,
+            afterPower: null,
+            notation: 'f3-c6^',
+        };
+
+        const mutableBoard = new MutableBoard(parsed.board, Color.White, null);
+        const undo = mutableBoard.makeMove(move);
+
+        expect(mutableBoard.board[5][2]?.type).toBe(PieceType.Queen);
+        expect(mutableBoard.board[5][2]?.color).toBe(Color.Black);
+        expect(isKingInCheck(mutableBoard.board, Color.White)).toBe(true);
+
+        mutableBoard.unmakeMove(undo);
     });
 });
 

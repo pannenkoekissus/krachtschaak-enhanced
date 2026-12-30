@@ -4,3 +4,4 @@
 - Run `npx tsc --noEmit` for type validation.
 - Run `npm run build` before finalizing changes that affect the application bundle.
 - Vitest tests live alongside source files; game-logic edge cases should be added to `utils/game.test.ts`.
+- Add tests for new features, bug fixes and big structural changes

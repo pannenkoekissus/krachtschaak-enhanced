@@ -223,8 +223,9 @@ export class MutableBoard {
             this.hash ^= getZobristKey(targetSquare.color, targetSquare.type, targetSquare.power, targetSquare.originalType, toRow * 8 + toCol);
             const val = getPieceValue(targetSquare);
             this.currentScore -= (targetSquare.color === Color.White ? val : -val);
-        } else if (move.piece === PieceType.Pawn && move.to.col !== move.from.col && !targetSquare) {
-            // En Passant
+        } else if (move.isEnPassant) {
+            // En Passant: only remove the captured pawn when the move record
+            // explicitly identifies this as en passant.
             const epR = fromRow;
             const epC = toCol;
             actualCaptured = this.board[epR][epC];
