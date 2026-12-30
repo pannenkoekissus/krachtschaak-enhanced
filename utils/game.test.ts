@@ -207,6 +207,27 @@ describe('move records and replay', () => {
     });
 });
 
+describe('engine king-capture regression', () => {
+    it('generates and prioritizes a move that captures the opponent king', async () => {
+        const { MutableBoard, default: KrachtschaakAI } = await import('../engine');
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        board[7][4] = piece(PieceType.King, Color.White);
+        board[6][4] = piece(PieceType.Rook, Color.White);
+        board[0][4] = piece(PieceType.King, Color.Black);
+
+        const mutableBoard = new MutableBoard(board, Color.White, null);
+        const moves = KrachtschaakAI.generateLegalMoves(mutableBoard);
+        const kingCapture = moves.find(move => move.captured === PieceType.King);
+
+        expect(kingCapture).toBeDefined();
+        expect(kingCapture?.to).toEqual({ row: 0, col: 4 });
+
+        const undo = mutableBoard.makeMove(kingCapture!);
+        expect(mutableBoard.board[0][4]?.color).toBe(Color.White);
+        mutableBoard.unmakeMove(undo);
+    });
+});
+
 describe('engine king-safety regression', () => {
     it('does not remove a non-en-passant piece for the diagonal pawn power move', async () => {
         const { MutableBoard } = await import('../engine');

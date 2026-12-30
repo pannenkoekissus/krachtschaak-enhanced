@@ -1,5 +1,5 @@
 import { BoardState, Position, Move, PieceType, Color, Piece, Square } from './types';
-import { getValidMoves, findKingPosition, isKingInCheck, getMovesForPieceType, isCastleMove, createEngineMoveRecord, isPromotionMove } from './utils/game';
+import { getValidMoves, findKingPosition, isKingInCheck, getMovesForPieceType, isCastleMove, createEngineMoveRecord, isPromotionMove, isKingCaptureMove } from './utils/game';
 
 // --- Zobrist Hashing Setup ---
 const PIECE_INDICES: Record<PieceType, number> = {
@@ -546,6 +546,15 @@ export default class KrachtschaakAI {
 
         for (const move of moves) {
             const nextPv: string[] = [];
+
+            if (isKingCaptureMove(mutableBoard.board, move.to)) {
+                bestScore = 20000 - ply;
+                bestMove = move;
+                pv.length = 0;
+                pv.push(move.notation);
+                break;
+            }
+
             const nextBoard = mutableBoard.clone();
             nextBoard.makeMove(move);
             const score = -KrachtschaakAI.alphaBeta(nextBoard, effectiveDepth - 1, -beta, -alpha, true, nextPv, ply + 1);
@@ -612,6 +621,10 @@ export default class KrachtschaakAI {
         });
 
         for (const move of captures) {
+            if (isKingCaptureMove(mutableBoard.board, move.to)) {
+                return 20000;
+            }
+
             const nextBoard = mutableBoard.clone();
             nextBoard.makeMove(move);
             const score = -KrachtschaakAI.quiescenceSearch(nextBoard, -beta, -alpha);

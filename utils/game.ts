@@ -1103,6 +1103,15 @@ export const isPromotionMove = (
 
 // Builds the Move metadata used by the search engine without depending on
 // engine-specific Zobrist/hash or MutableBoard state.
+export const isKingCaptureMove = (board: BoardState, to: Position): boolean => {
+    const target = board[to.row]?.[to.col];
+    return !!target && (
+        target.isKing ||
+        target.originalType === PieceType.King ||
+        target.type === PieceType.King
+    );
+};
+
 export const createEngineMoveRecord = ({
     board,
     from,
