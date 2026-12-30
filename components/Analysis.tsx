@@ -1411,11 +1411,11 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
         resetClock: boolean,
         newCaptured: typeof capturedPieces,
         move: { from: Position; to: Position },
+        boardBefore: BoardState,
         movingPiece: Piece,
         capturedPiece: Piece | null = null,
         promotion?: PieceType | null,
         moveDetails?: { isForcePower?: boolean },
-        boardBefore?: BoardState,
     ) => {
         const nextTurn = turn === Color.White ? Color.Black : Color.White;
         const newHalfmoveClock = resetClock ? 0 : halfmoveClock + 1;
@@ -1455,7 +1455,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
         }
 
         const moveData = createMoveRecord(
-            boardBefore || board,
+            boardBefore,
             currentBoard,
             move.from,
             move.to,
@@ -1524,6 +1524,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
                 resolution.resetHalfmoveClock,
                 resolution.capturedPieces,
                 { from: move.from, to: move.to },
+                board,
                 resolution.movingPiece,
                 resolution.capturedPiece,
                 resolution.promotion,
@@ -1559,6 +1560,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
             resolution.resetHalfmoveClock,
             resolution.capturedPieces,
             { from, to },
+            board,
             resolution.movingPiece,
             resolution.capturedPiece,
             null,
@@ -1625,7 +1627,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
 
         newBoard[position.row][position.col] = promotedPiece;
         newBoard[from.row][from.col] = null;
-        finalizeTurn(newBoard, null, true, newCaptured, { from, to: position }, promotingPiece, capturedPiece, type, undefined, boardBeforePromotion);
+        finalizeTurn(newBoard, null, true, newCaptured, { from, to: position }, boardBeforePromotion, promotingPiece, capturedPiece, type);
     };
 
     const resolveAmbiguousEnPassant = (choice: 'move' | 'capture') => {
@@ -1666,6 +1668,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
                 resolution.resetHalfmoveClock,
                 resolution.capturedPieces,
                 { from, to },
+                board,
                 resolution.movingPiece,
                 resolution.capturedPiece,
                 null,

@@ -1636,11 +1636,11 @@ const App: React.FC = () => {
         resetClock: boolean,
         newCaptured: typeof capturedPieces,
         move: { from: Position; to: Position } | null,
+        boardBefore: BoardState,
         movingPiece?: Piece | null,
         capturedPiece?: Piece | null,
         promotion?: PieceType | null,
-        moveDetails?: { isForcePower?: boolean },
-        boardBefore?: BoardState
+        moveDetails?: { isForcePower?: boolean }
     ) => {
         const { turn, halfmoveClock, positionHistory, drawOffer, timerSettings, players, playerColors, initialRatings, isRated, ratingCategory, challengedPlayerInfo, playersLeft, moveHistory, tournamentId, tournamentRound, tournamentPairingId, showPowerPieces, showPowerRings, showOriginalType } = baseState;
 
@@ -1695,7 +1695,7 @@ const App: React.FC = () => {
 
             if (piece) {
                 const moveData = createMoveRecord(
-                    boardBefore || baseState.board,
+                    boardBefore,
                     currentBoard,
                     move.from,
                     move.to,
@@ -2769,7 +2769,7 @@ const App: React.FC = () => {
                 });
 
                 if (resolved.kind === 'move') {
-                    finalizeTurn(currentState, resolved.board, resolved.enPassantTarget, resolved.resetHalfmoveClock, resolved.capturedPieces, { from, to }, resolved.movingPiece, resolved.capturedPiece, null, { isForcePower: resolved.wasForcedPowerMove });
+                    finalizeTurn(currentState, resolved.board, resolved.enPassantTarget, resolved.resetHalfmoveClock, resolved.capturedPieces, { from, to }, currentState.board, resolved.movingPiece, resolved.capturedPiece, null, { isForcePower: resolved.wasForcedPowerMove });
                 }
                 return;
             }
@@ -2793,7 +2793,7 @@ const App: React.FC = () => {
                 });
 
                 if (resolved.kind === 'move') {
-                    finalizeTurn(currentState, resolved.board, resolved.enPassantTarget, true, resolved.capturedPieces, { from, to }, resolved.movingPiece, resolved.capturedPiece, PieceType.Queen, { isForcePower: resolved.wasForcedPowerMove });
+                    finalizeTurn(currentState, resolved.board, resolved.enPassantTarget, true, resolved.capturedPieces, { from, to }, currentState.board, resolved.movingPiece, resolved.capturedPiece, PieceType.Queen, { isForcePower: resolved.wasForcedPowerMove });
                 }
                 return;
             }
@@ -2861,7 +2861,7 @@ const App: React.FC = () => {
         }
         const stateWithCurrentTime = { ...currentState, playerTimes: newPlayerTimes };
 
-        finalizeTurn(stateWithCurrentTime, resolution.board, resolution.enPassantTarget, resolution.resetHalfmoveClock, resolution.capturedPieces, { from, to }, resolution.movingPiece, resolution.capturedPiece, null, { isForcePower: resolution.wasForcedPowerMove });
+        finalizeTurn(stateWithCurrentTime, resolution.board, resolution.enPassantTarget, resolution.resetHalfmoveClock, resolution.capturedPieces, { from, to }, currentState.board, resolution.movingPiece, resolution.capturedPiece, null, { isForcePower: resolution.wasForcedPowerMove });
     }, [commitNewGameState, finalizeTurn, handleGameOver, isForcePowerMode, gameMode, moveConfirmationEnabled]);
 
     // Premove execution logic
@@ -3074,7 +3074,7 @@ const App: React.FC = () => {
         }
 
         if (resolution.kind === 'move') {
-            finalizeTurn(currentState, resolution.board, resolution.enPassantTarget, resolution.resetHalfmoveClock, resolution.capturedPieces, { from, to }, resolution.movingPiece, resolution.capturedPiece, null, { isForcePower: resolution.wasForcedPowerMove });
+            finalizeTurn(currentState, resolution.board, resolution.enPassantTarget, resolution.resetHalfmoveClock, resolution.capturedPieces, { from, to }, currentState.board, resolution.movingPiece, resolution.capturedPiece, null, { isForcePower: resolution.wasForcedPowerMove });
         }
     }, [commitNewGameState, finalizeTurn, gameMode, loadGameState, localAmbiguousEnPassantState]);
 
@@ -3115,7 +3115,7 @@ const App: React.FC = () => {
             setLocalPromotionState(null);
         }
 
-        finalizeTurn(currentState, newBoard, null, true, newCaptured, { from, to: position }, promotingPiece, capturedPiece, chosenPieceType, undefined, boardBeforePromotion);
+        finalizeTurn(currentState, newBoard, null, true, newCaptured, { from, to: position }, boardBeforePromotion, promotingPiece, capturedPiece, chosenPieceType);
     }, [finalizeTurn, gameMode, localPromotionState]);
 
     const handleUndo = () => {
