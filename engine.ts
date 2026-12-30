@@ -1,5 +1,5 @@
 import { BoardState, Position, Move, PieceType, Color, Piece, Square } from './types';
-import { getValidMoves, isPowerMove, findKingPosition, getNotation, isKingInCheck, getMovesForPieceType } from './utils/game';
+import { getValidMoves, isPowerMove, findKingPosition, getNotation, isKingInCheck, getMovesForPieceType, isCastleMove } from './utils/game';
 
 // --- Zobrist Hashing Setup ---
 const PIECE_INDICES: Record<PieceType, number> = {
@@ -271,8 +271,21 @@ export class MutableBoard {
 
         // 5. Castling (Move Rook)
         let rookMove = null;
-        const isBackRank = fromRow === 0 || fromRow === 7;
-        if (move.piece === PieceType.King && Math.abs(fromCol - toCol) === 2 && isBackRank) {
+        const isCastle = isCastleMove({
+            boardBefore: this.board,
+            boardAfter: this.board,
+            piece,
+            from: move.from,
+            to: move.to,
+            captured: !!move.captured,
+            isCastle: move.isCastle,
+            notation: move.notation,
+            isForcePower: !!move.isForcePower,
+            powerConsumed: !!move.powerConsumed,
+            powerBefore: move.afterPower === null ? null : piece.power,
+            afterPower: move.afterPower,
+        });
+        if (isCastle) {
             const isKingside = toCol > fromCol;
             const rFromCol = isKingside ? 7 : 0;
             const rToCol = isKingside ? 5 : 3;
