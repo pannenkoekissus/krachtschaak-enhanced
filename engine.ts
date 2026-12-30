@@ -1,5 +1,5 @@
 import { BoardState, Position, Move, PieceType, Color, Piece, Square } from './types';
-import { getValidMoves, isPowerMove, findKingPosition, getNotation, isKingInCheck, getMovesForPieceType, isCastleMove } from './utils/game';
+import { getValidMoves, findKingPosition, isKingInCheck, getMovesForPieceType, isCastleMove, createEngineMoveRecord, isPromotionMove } from './utils/game';
 
 // --- Zobrist Hashing Setup ---
 const PIECE_INDICES: Record<PieceType, number> = {
@@ -661,39 +661,30 @@ export default class KrachtschaakAI {
                     const targetPiece = board[target.row][target.col];
                     if (targetPiece && targetPiece.color === color) continue;
 
-                    const isPower = isPowerMove(board, pos, target, ep);
-                    const captured = targetPiece ? (targetPiece.isKing || targetPiece.originalType === PieceType.King ? PieceType.King : targetPiece.type) : undefined;
-
-                    // Power acquisition: gains originalType of captured piece (except King)
-                    let capForPower = targetPiece;
-                    if (!targetPiece && (p.type === PieceType.Pawn || p.power === PieceType.Pawn) && ep && target.row === ep.row && target.col === ep.col) {
-                        capForPower = board[pos.row][target.col];
-                    }
-
-                    const acqPower = (capForPower && capForPower.originalType !== PieceType.King) ? capForPower.originalType : null;
-                    const finalAfterPower = acqPower !== null ? acqPower : (isPower ? null : p.power);
-
-                    const promRank = color === Color.White ? 0 : 7;
-                    const isProm = ((p.type === PieceType.Pawn || p.power === PieceType.Pawn) && target.row === promRank) ||
-                        (capForPower && capForPower.originalType === PieceType.Pawn && target.row === promRank);
+                    const isProm = isPromotionMove(board, pos, target, p, ep, color);
 
                     if (isProm) {
                         for (const promType of [PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight]) {
-                            const m: Move = {
-                                from: pos, to: target, piece: p.type, color: p.color,
-                                captured, isForcePower: isPower, promotion: promType, afterPower: finalAfterPower,
-                                notation: getNotation(board, pos, target, p, targetPiece, promType, isPower)
-                            };
+                            const m = createEngineMoveRecord({
+                                board,
+                                from: pos,
+                                to: target,
+                                movingPiece: p,
+                                enPassantTarget: ep,
+                                promotion: promType,
+                            });
                             const undo = mutableBoard.makeMove(m);
                             if (!isKingInCheck(mutableBoard.board, color)) legalMoves.push(m);
                             mutableBoard.unmakeMove(undo);
                         }
                     } else {
-                        const m: Move = {
-                            from: pos, to: target, piece: p.type, color: p.color,
-                            captured, isForcePower: isPower, afterPower: finalAfterPower,
-                            notation: getNotation(board, pos, target, p, targetPiece, null, isPower)
-                        };
+                        const m = createEngineMoveRecord({
+                            board,
+                            from: pos,
+                            to: target,
+                            movingPiece: p,
+                            enPassantTarget: ep,
+                        });
                         const undo = mutableBoard.makeMove(m);
                         if (!isKingInCheck(mutableBoard.board, color)) legalMoves.push(m);
                         mutableBoard.unmakeMove(undo);

@@ -1071,6 +1071,79 @@ export const createMoveRecord = (
     return move;
 };
 
+export interface EngineMoveRecordInput {
+    board: BoardState;
+    from: Position;
+    to: Position;
+    movingPiece: Piece;
+    enPassantTarget: Position | null;
+    promotion?: PieceType | null;
+}
+
+export const isPromotionMove = (
+    board: BoardState,
+    from: Position,
+    to: Position,
+    movingPiece: Piece,
+    enPassantTarget: Position | null,
+    turn: Color
+): boolean => {
+    const promotionRank = turn === Color.White ? 0 : 7;
+    const targetPiece = board[to.row]?.[to.col] || null;
+    const isCapturingPawnOnPromotionRank = !!targetPiece &&
+        targetPiece.originalType === PieceType.Pawn &&
+        to.row === promotionRank;
+
+    return (
+        ((movingPiece.type === PieceType.Pawn || movingPiece.power === PieceType.Pawn) &&
+            to.row === promotionRank) ||
+        isCapturingPawnOnPromotionRank
+    );
+};
+
+// Builds the Move metadata used by the search engine without depending on
+// engine-specific Zobrist/hash or MutableBoard state.
+export const createEngineMoveRecord = ({
+    board,
+    from,
+    to,
+    movingPiece,
+    enPassantTarget,
+    promotion = null,
+}: EngineMoveRecordInput): Move => {
+    const targetPiece = board[to.row]?.[to.col] || null;
+    const isPower = isPowerMove(board, from, to, enPassantTarget);
+
+    let capturedPiece = targetPiece;
+    if (!capturedPiece && enPassantTarget && to.row === enPassantTarget.row && to.col === enPassantTarget.col) {
+        capturedPiece = board[from.row]?.[to.col] || null;
+    }
+
+    const captured = capturedPiece
+        ? (capturedPiece.isKing || capturedPiece.originalType === PieceType.King ? PieceType.King : capturedPiece.type)
+        : undefined;
+
+    let acquiredPower: PieceType | null = null;
+    if (capturedPiece && capturedPiece.originalType !== PieceType.King) {
+        acquiredPower = capturedPiece.originalType;
+    }
+
+    const afterPower = acquiredPower !== null ? acquiredPower : (isPower ? null : movingPiece.power);
+
+    return {
+        from,
+        to,
+        piece: movingPiece.type,
+        color: movingPiece.color,
+        captured,
+        promotion: promotion || undefined,
+        isForcePower: isPower,
+        afterPower,
+        notation: getNotation(board, from, to, movingPiece, targetPiece, promotion, isPower),
+        isEnPassant: !!capturedPiece && !targetPiece,
+    };
+};
+
 export interface TurnFinalizationInput {
     board: BoardState;
     boardBefore: BoardState;

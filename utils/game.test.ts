@@ -6,6 +6,8 @@ import {
     createMoveRecord,
     finalizeTurnState,
     resolveMove,
+    createEngineMoveRecord,
+    isPromotionMove,
 } from './game';
 
 const piece = (
@@ -200,6 +202,40 @@ describe('move records and replay', () => {
         );
 
         expect(record.isEnPassant).toBe(true);
+    });
+});
+
+describe('engine move records', () => {
+    it('builds engine metadata for a normal capture', () => {
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        board[4][4] = piece(PieceType.Knight, Color.White);
+        board[2][3] = piece(PieceType.Rook, Color.Black);
+
+        const record = createEngineMoveRecord({
+            board,
+            from: { row: 4, col: 4 },
+            to: { row: 2, col: 3 },
+            movingPiece: board[4][4]!,
+            enPassantTarget: null,
+        });
+
+        expect(record.captured).toBe(PieceType.Rook);
+        expect(record.afterPower).toBe(PieceType.Rook);
+        expect(record.notation).toBe('Ne4xd6');
+    });
+
+    it('recognizes pawn promotion and capture-on-promotion-rank cases', () => {
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        const pawn = piece(PieceType.Pawn, Color.White);
+        board[1][0] = pawn;
+
+        expect(isPromotionMove(board, { row: 1, col: 0 }, { row: 0, col: 0 }, pawn, null, Color.White)).toBe(true);
+
+        const rook = piece(PieceType.Rook, Color.White);
+        board[1][0] = null;
+        board[1][0] = rook;
+        board[0][1] = piece(PieceType.Pawn, Color.Black);
+        expect(isPromotionMove(board, { row: 1, col: 0 }, { row: 0, col: 1 }, rook, null, Color.White)).toBe(true);
     });
 });
 
