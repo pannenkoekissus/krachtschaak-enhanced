@@ -207,6 +207,79 @@ describe('move records and replay', () => {
     });
 });
 
+describe('engine make-unmake regression', () => {
+    it('restores the board and en passant state after a non-en-passant diagonal pawn move', async () => {
+        const { MutableBoard } = await import('../engine');
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        board[5][5] = piece(PieceType.Pawn, Color.White, PieceType.Pawn);
+        board[5][2] = piece(PieceType.Queen, Color.Black);
+
+        const mutableBoard = new MutableBoard(board, Color.White, null);
+        const move = createEngineMoveRecord({
+            board,
+            from: { row: 5, col: 5 },
+            to: { row: 2, col: 2 },
+            movingPiece: board[5][5]!,
+            enPassantTarget: null,
+        });
+
+        const undo = mutableBoard.makeMove(move);
+        mutableBoard.unmakeMove(undo);
+
+        expect(mutableBoard.board[5][5]?.type).toBe(PieceType.Pawn);
+        expect(mutableBoard.board[5][2]?.type).toBe(PieceType.Queen);
+        expect(mutableBoard.board[2][2]).toBeNull();
+        expect(mutableBoard.enPassantTarget).toBeNull();
+    });
+});
+
+describe('engine promotion and en-passant regression', () => {
+    it('restores a promoted pawn and the original board after make/unmake', async () => {
+        const { MutableBoard } = await import('../engine');
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        board[1][0] = piece(PieceType.Pawn, Color.White);
+
+        const mutableBoard = new MutableBoard(board, Color.White, null);
+        const move = createEngineMoveRecord({
+            board,
+            from: { row: 1, col: 0 },
+            to: { row: 0, col: 0 },
+            movingPiece: board[1][0]!,
+            enPassantTarget: null,
+            promotion: PieceType.Queen,
+        });
+
+        const undo = mutableBoard.makeMove(move);
+        expect(mutableBoard.board[0][0]?.type).toBe(PieceType.Queen);
+        mutableBoard.unmakeMove(undo);
+
+        expect(mutableBoard.board[1][0]?.type).toBe(PieceType.Pawn);
+        expect(mutableBoard.board[0][0]).toBeNull();
+    });
+
+    it('removes and restores only the explicitly marked en-passant pawn', async () => {
+        const { MutableBoard } = await import('../engine');
+        const board: BoardState = Array.from({ length: 8 }, () => Array(8).fill(null));
+        board[3][4] = piece(PieceType.Pawn, Color.White);
+        board[3][5] = piece(PieceType.Pawn, Color.Black);
+
+        const mutableBoard = new MutableBoard(board, Color.White, { row: 2, col: 5 });
+        const move = createEngineMoveRecord({
+            board,
+            from: { row: 3, col: 4 },
+            to: { row: 2, col: 5 },
+            movingPiece: board[3][4]!,
+            enPassantTarget: { row: 2, col: 5 },
+        });
+
+        expect(move.isEnPassant).toBe(true);
+        const undo = mutableBoard.makeMove(move);
+        expect(mutableBoard.board[3][5]).toBeNull();
+        mutableBoard.unmakeMove(undo);
+        expect(mutableBoard.board[3][5]?.type).toBe(PieceType.Pawn);
+    });
+});
+
 describe('engine king-capture regression', () => {
     it('generates and prioritizes a move that captures the opponent king', async () => {
         const { MutableBoard, default: KrachtschaakAI } = await import('../engine');

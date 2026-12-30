@@ -677,6 +677,18 @@ export default class KrachtschaakAI {
 
                     const isProm = isPromotionMove(board, pos, target, p, ep, color);
 
+                    if (isKingCaptureMove(board, target)) {
+                        const m = createEngineMoveRecord({
+                            board,
+                            from: pos,
+                            to: target,
+                            movingPiece: p,
+                            enPassantTarget: ep,
+                        });
+                        legalMoves.push(m);
+                        continue;
+                    }
+
                     if (isProm) {
                         for (const promType of [PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight]) {
                             const m = createEngineMoveRecord({
