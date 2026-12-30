@@ -14,7 +14,7 @@ import AnalysisManager from './components/AnalysisManager';
 import Tournament from './components/Tournament';
 import ConfirmationModal from './components/ConfirmationModal';
 import { BoardState, Color, GameStatus, PieceType, Position, GameState, PromotionData, Piece, GameMode, TimerSettings, PlayerInfo, SentChallenge, Move, ChatMessage, LobbyGame, IncomingChallenge, AutoSetting } from './types';
-import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove } from './utils/game';
+import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, finalizeTurnState } from './utils/game';
 import { getRatingCategory, RatingCategory, RATING_CATEGORIES } from './utils/ratings';
 import { getSharedFolders, getPublicFolders } from './utils/analysisFirebase';
 import { updatePairing, updatePlayerScore, recalculateTiebreaks } from './utils/tournamentFirebase';
@@ -1645,67 +1645,26 @@ const App: React.FC = () => {
         const { turn, halfmoveClock, positionHistory, drawOffer, timerSettings, players, playerColors, initialRatings, isRated, ratingCategory, challengedPlayerInfo, playersLeft, moveHistory, tournamentId, tournamentRound, tournamentPairingId, showPowerPieces, showPowerRings, showOriginalType } = baseState;
 
         const newPlayerTimes = (baseState.playerTimes && timerSettings && 'increment' in timerSettings) ? { ...baseState.playerTimes, [turn]: baseState.playerTimes[turn] + timerSettings.increment } : baseState.playerTimes;
-
-        const nextTurn = turn === Color.White ? Color.Black : Color.White;
-        const newHalfmoveClock = resetClock ? 0 : halfmoveClock + 1;
-        const key = generateBoardKey(currentBoard, nextTurn, nextEnPassantTarget);
-        const isIrreversible = !!capturedPiece || movingPiece?.type === PieceType.Pawn;
-        const newCount = isIrreversible ? 1 : (positionHistory[key] || 0) + 1;
-        const newPositionHistory = isIrreversible ? { [key]: 1 } : { ...positionHistory, [key]: newCount };
-        let newStatus: GameStatus = 'playing';
-        let newWinner: string | null = null;
-
-        if (newHalfmoveClock >= 100) {
-            newStatus = 'draw_fiftyMove';
-        } else if (newCount >= 3) {
-            newStatus = 'draw_threefold';
-        } else if (isInsufficientMaterial(currentBoard)) {
-            newStatus = 'draw_insufficient';
-        } else {
-            const capturedKing = newCaptured.white.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King) ||
-                newCaptured.black.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King);
-            if (capturedKing) {
-                newStatus = 'kingCaptured';
-                newWinner = turn.charAt(0).toUpperCase() + turn.slice(1);
-            } else {
-                const hasStandardLegalMoves = hasLegalMoves(currentBoard, nextTurn, nextEnPassantTarget);
-                const canPlayerCaptureKing = canCaptureKing(currentBoard, nextTurn);
-
-                if (!hasStandardLegalMoves && !canPlayerCaptureKing) {
-                    const isPlayerInCheck = isKingInCheck(currentBoard, nextTurn);
-                    if (isPlayerInCheck) {
-                        newStatus = 'checkmate';
-                        newWinner = turn.charAt(0).toUpperCase() + turn.slice(1);
-                    } else {
-                        newStatus = 'stalemate';
-                    }
-                }
-            }
-        }
+        const finalization = finalizeTurnState({
+            board: currentBoard,
+            boardBefore,
+            turn,
+            halfmoveClock,
+            positionHistory,
+            resetHalfmoveClock: resetClock,
+            capturedPieces: newCaptured,
+            enPassantTarget: nextEnPassantTarget,
+            moveHistory,
+            move,
+            movingPiece,
+            capturedPiece,
+            promotion,
+            isForcePower: moveDetails?.isForcePower,
+        });
 
         let newMoveDeadline = baseState.moveDeadline;
         if (timerSettings && 'daysPerMove' in timerSettings) {
             newMoveDeadline = Date.now() + timerSettings.daysPerMove * 24 * 60 * 60 * 1000;
-        }
-
-        // Append Move to History
-        let newMoveHistory = [...(moveHistory || [])];
-        if (move) {
-            const piece = movingPiece || baseState.board[move.from.row][move.from.col];
-
-            if (piece) {
-                const moveData = createMoveRecord(
-                    boardBefore,
-                    currentBoard,
-                    move.from,
-                    move.to,
-                    piece,
-                    capturedPiece || null,
-                    promotion || null,
-                    !!moveDetails?.isForcePower
-                );
-                newMoveHistory.push(moveData);
-            }
         }
 
         const sanitizeStateForHistory = (state: GameState, depth = 0): GameState => {
@@ -1722,9 +1681,9 @@ const App: React.FC = () => {
         const sanitizedPreviousState = sanitizeStateForHistory(baseState, 0);
 
         const turnEndState: GameState = {
-            board: currentBoard, turn, status: newStatus, winner: newWinner, promotionData: null,
-            capturedPieces: newCaptured, enPassantTarget: nextEnPassantTarget, halfmoveClock: newHalfmoveClock,
-            positionHistory: newPositionHistory, ambiguousEnPassantData: null,
+            board: currentBoard, turn, status: finalization.status, winner: finalization.winner, promotionData: null,
+            capturedPieces: newCaptured, enPassantTarget: nextEnPassantTarget, halfmoveClock: finalization.halfmoveClock,
+            positionHistory: finalization.positionHistory, ambiguousEnPassantData: null,
             drawOffer: (drawOffer && drawOffer === turn) ? drawOffer : null,
             takebackOffer: null,
             previousState: sanitizedPreviousState,
@@ -1735,7 +1694,7 @@ const App: React.FC = () => {
             premoves: baseState.premoves,
             playersLeft,
             lastMove: move,
-            moveHistory: newMoveHistory,
+            moveHistory: finalization.moveHistory,
             chat: baseState.chat,
             spectatorChat: baseState.spectatorChat,
             rematchOf: baseState.rematchOf,
@@ -1748,14 +1707,14 @@ const App: React.FC = () => {
             kFen: baseState.kFen
         };
 
-        if (newStatus !== 'playing') {
-            handleGameOver(turnEndState, newStatus, newWinner);
+        if (finalization.status !== 'playing') {
+            handleGameOver(turnEndState, finalization.status, finalization.winner);
             return;
         }
 
         const newGameState: GameState = {
             ...turnEndState,
-            turn: nextTurn,
+            turn: finalization.nextTurn,
             turnStartTime: (timerSettings && 'initialTime' in timerSettings) ? (gameMode === 'local' ? Date.now() : (window.firebase.database.ServerValue.TIMESTAMP as any)) : null,
         };
 

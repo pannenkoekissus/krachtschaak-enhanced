@@ -1,5 +1,5 @@
 
-import { BoardState, Piece, PieceType, Color, Position, Square, Move, PromotionData } from '../types';
+import { BoardState, Piece, PieceType, Color, Position, Square, Move, PromotionData, GameStatus } from '../types';
 
 const PIECE_ORDER: PieceType[] = [
     PieceType.Rook, PieceType.Knight, PieceType.Bishop, PieceType.Queen,
@@ -455,19 +455,227 @@ interface ResolvedMoveBase {
     wasForcedPowerMove: boolean;
 }
 
+interface InvalidMoveResolution {
+    kind: 'invalid';
+}
+
+interface AmbiguousEnPassantResolution {
+    kind: 'ambiguous_en_passant';
+    from: Position;
+    to: Position;
+}
+
+interface PromotionResolution extends ResolvedMoveBase {
+    kind: 'promotion';
+    promotionData: PromotionData;
+}
+
+interface StandardMoveResolution extends ResolvedMoveBase {
+    kind: 'move';
+    enPassantTarget: Position | null;
+    promotion: PieceType | null;
+    kingCaptured: boolean;
+}
+
 export type ResolveMoveResult =
-    | { kind: 'invalid' }
-    | { kind: 'ambiguous_en_passant'; from: Position; to: Position }
-    | (ResolvedMoveBase & {
-        kind: 'promotion';
-        promotionData: PromotionData;
-    })
-    | (ResolvedMoveBase & {
-        kind: 'move';
-        enPassantTarget: Position | null;
-        promotion: PieceType | null;
-        kingCaptured: boolean;
+    | InvalidMoveResolution
+    | AmbiguousEnPassantResolution
+    | PromotionResolution
+    | StandardMoveResolution;
+
+interface ResolveMoveContext {
+    boardBefore: BoardState;
+    boardAfter: BoardState;
+    newCapturedPieces: Record<Color, Piece[]>;
+    from: Position;
+    to: Position;
+    options: ResolveMoveOptions;
+    movingPiece: Piece;
+    capturedPiece: Piece | null;
+    acquiredPower: PieceType | null;
+    resetHalfmoveClock: boolean;
+    wasPowerMove: boolean;
+    wasAmbiguousMove: boolean;
+    useForcePower: boolean;
+    wasForcedPowerMove: boolean;
+}
+
+type MoveResolutionOverrides = Partial<Pick<ResolvedMoveBase, 'resetHalfmoveClock' | 'capturedPiece' | 'wasForcedPowerMove'>>;
+
+const getMoveSourcePiece = (board: BoardState, turn: Color, from: Position): Piece | null => {
+    if (!isWithinBoard(from.row, from.col)) return null;
+    const piece = board[from.row]?.[from.col];
+    return piece && piece.color === turn ? piece : null;
+};
+
+const isEnPassantCaptureMove = (
+    piece: Piece,
+    enPassantTarget: Position | null,
+    to: Position,
+    capturedPieceOnTarget: Piece | null
+): boolean =>
+    (piece.type === PieceType.Pawn || piece.power === PieceType.Pawn) &&
+    !!enPassantTarget &&
+    to.row === enPassantTarget.row &&
+    to.col === enPassantTarget.col &&
+    !capturedPieceOnTarget;
+
+const isAmbiguousEnPassantMove = (piece: Piece, isEnPassantCapture: boolean): boolean =>
+    isEnPassantCapture &&
+    piece.power === PieceType.Pawn &&
+    [PieceType.Queen, PieceType.Bishop, PieceType.King].includes(piece.originalType);
+
+const buildBaseResolution = (
+    ctx: ResolveMoveContext,
+    overrides: MoveResolutionOverrides = {}
+): ResolvedMoveBase => ({
+    board: ctx.boardAfter,
+    capturedPieces: ctx.newCapturedPieces,
+    resetHalfmoveClock: overrides.resetHalfmoveClock ?? ctx.resetHalfmoveClock,
+    movingPiece: ctx.movingPiece,
+    capturedPiece: overrides.capturedPiece !== undefined ? overrides.capturedPiece : ctx.capturedPiece,
+    wasPowerMove: ctx.wasPowerMove,
+    wasForcedPowerMove: overrides.wasForcedPowerMove ?? ctx.wasForcedPowerMove,
+});
+
+const buildStandardMoveResolution = (
+    ctx: ResolveMoveContext,
+    details: { enPassantTarget: Position | null; promotion: PieceType | null; kingCaptured: boolean },
+    overrides?: MoveResolutionOverrides
+): StandardMoveResolution => ({
+    kind: 'move',
+    ...buildBaseResolution(ctx, overrides),
+    ...details,
+});
+
+const resolveKingCapture = (ctx: ResolveMoveContext): StandardMoveResolution => {
+    ctx.movingPiece.power = ctx.acquiredPower;
+    ctx.movingPiece.hasMoved = true;
+    ctx.boardAfter[ctx.to.row][ctx.to.col] = ctx.movingPiece;
+    ctx.boardAfter[ctx.from.row][ctx.from.col] = null;
+
+    return buildStandardMoveResolution(ctx, {
+        enPassantTarget: null,
+        promotion: null,
+        kingCaptured: true,
     });
+};
+
+const getPromotionPowerAfterMove = (
+    ctx: ResolveMoveContext,
+    isCapturingPawnOnPromotionRank: boolean
+): PieceType | null => {
+    if (ctx.wasForcedPowerMove) return null;
+    if (isCapturingPawnOnPromotionRank) return null;
+    if (ctx.capturedPiece) {
+        return ctx.capturedPiece.originalType === PieceType.Pawn ? null : ctx.capturedPiece.originalType;
+    }
+    if (ctx.movingPiece.originalType === PieceType.Pawn && !ctx.wasPowerMove) {
+        return ctx.movingPiece.power === PieceType.Pawn ? null : ctx.movingPiece.power;
+    }
+    return null;
+};
+
+const resolvePromotion = (
+    ctx: ResolveMoveContext,
+    isCapturingPawnOnPromotionRank: boolean
+): StandardMoveResolution | PromotionResolution => {
+    const powerAfterPromotion = getPromotionPowerAfterMove(ctx, isCapturingPawnOnPromotionRank);
+    const { boardAfter, movingPiece, from, to, options } = ctx;
+
+    if (options.promotion) {
+        const promotedPiece: Piece = {
+            ...movingPiece,
+            type: options.promotion,
+            originalType: movingPiece.originalType,
+            isKing: movingPiece.isKing || movingPiece.originalType === PieceType.King,
+            hasMoved: true,
+            power: powerAfterPromotion,
+        };
+        boardAfter[to.row][to.col] = promotedPiece;
+        boardAfter[from.row][from.col] = null;
+
+        return buildStandardMoveResolution(
+            ctx,
+            { enPassantTarget: null, promotion: options.promotion, kingCaptured: false },
+            { resetHalfmoveClock: true }
+        );
+    }
+
+    movingPiece.hasMoved = true;
+    boardAfter[to.row][to.col] = movingPiece;
+    boardAfter[from.row][from.col] = null;
+
+    return {
+        kind: 'promotion',
+        ...buildBaseResolution(ctx, { resetHalfmoveClock: true }),
+        promotionData: {
+            from,
+            position: to,
+            promotingPiece: movingPiece,
+            powerAfterPromotion,
+            capturedPiece: ctx.capturedPiece,
+        },
+    };
+};
+
+const resolveStandardMove = (ctx: ResolveMoveContext): StandardMoveResolution => {
+    const {
+        boardBefore,
+        boardAfter,
+        movingPiece,
+        from,
+        to,
+        capturedPiece,
+        acquiredPower,
+        useForcePower,
+        wasAmbiguousMove,
+        wasPowerMove,
+        wasForcedPowerMove,
+    } = ctx;
+
+    let powerAfterMove = movingPiece.power;
+    if (capturedPiece) {
+        powerAfterMove = acquiredPower;
+    } else if (useForcePower && wasAmbiguousMove) {
+        powerAfterMove = null;
+    } else if (wasPowerMove) {
+        powerAfterMove = null;
+    }
+
+    movingPiece.power = powerAfterMove;
+    movingPiece.hasMoved = true;
+    boardAfter[to.row][to.col] = movingPiece;
+    boardAfter[from.row][from.col] = null;
+
+    if (isCastleMove({
+        boardBefore,
+        piece: movingPiece,
+        from,
+        to,
+        captured: !!capturedPiece,
+        wasPowerMove,
+        wasForcedPowerMove,
+    })) {
+        const rookCol = to.col === 6 ? 7 : 0;
+        const newRookCol = to.col === 6 ? 5 : 3;
+        const rook = boardAfter[from.row][rookCol];
+        if (rook?.type === PieceType.Rook && rook.color === movingPiece.color && !rook.hasMoved) {
+            boardAfter[from.row][newRookCol] = { ...rook, hasMoved: true };
+            boardAfter[from.row][rookCol] = null;
+        }
+    }
+
+    const nextEnPassantTarget: Position | null = (movingPiece.type === PieceType.Pawn && Math.abs(to.row - from.row) === 2)
+        ? { row: from.row + (to.row - from.row) / 2, col: from.col }
+        : null;
+
+    return buildStandardMoveResolution(ctx, {
+        enPassantTarget: nextEnPassantTarget,
+        promotion: null,
+        kingCaptured: false,
+    });
+};
 
 // Shared move application used by live play, analysis, PGN import and review.
 // Mirrors the rules previously implemented only in App.movePiece: power use,
@@ -481,18 +689,16 @@ export const resolveMove = (
     to: Position,
     options: ResolveMoveOptions = {}
 ): ResolveMoveResult => {
-    const inBounds = (position: Position) =>
-        position.row >= 0 && position.row < 8 && position.col >= 0 && position.col < 8;
-    if (!inBounds(from) || !inBounds(to)) return { kind: 'invalid' };
+    if (!isWithinBoard(from.row, from.col) || !isWithinBoard(to.row, to.col)) {
+        return { kind: 'invalid' };
+    }
 
-    const sourcePiece = board[from.row]?.[from.col];
-    if (!sourcePiece || sourcePiece.color !== turn) return { kind: 'invalid' };
+    const sourcePiece = getMoveSourcePiece(board, turn, from);
+    if (!sourcePiece) return { kind: 'invalid' };
 
-    const newBoard = board.map(row => [...row]);
-    const pieceToMove = { ...sourcePiece };
-    const capturedPieceOnTarget = newBoard[to.row][to.col];
-    let resetHalfmoveClock = pieceToMove.type === PieceType.Pawn;
-
+    const boardAfter = board.map(row => [...row]);
+    const movingPiece = { ...sourcePiece };
+    const capturedPieceOnTarget = boardAfter[to.row][to.col];
     const newCapturedPieces: Record<Color, Piece[]> = {
         white: [...(capturedPieces?.white || [])],
         black: [...(capturedPieces?.black || [])],
@@ -502,10 +708,8 @@ export const resolveMove = (
     const wasAmbiguousMove = isAmbiguousMove(board, from, to, enPassantTarget);
     const useForcePower = !!options.isForcePower;
     const wasForcedPowerMove = useForcePower && wasAmbiguousMove;
-    const isEnPassantCapture = (pieceToMove.type === PieceType.Pawn || pieceToMove.power === PieceType.Pawn) &&
-        enPassantTarget && to.row === enPassantTarget.row && to.col === enPassantTarget.col && !capturedPieceOnTarget;
-    const isAmbiguousEnPassant = isEnPassantCapture && pieceToMove.power === PieceType.Pawn &&
-        [PieceType.Queen, PieceType.Bishop, PieceType.King].includes(pieceToMove.originalType);
+    const isEnPassantCapture = isEnPassantCaptureMove(movingPiece, enPassantTarget, to, capturedPieceOnTarget);
+    const isAmbiguousEnPassant = isAmbiguousEnPassantMove(movingPiece, isEnPassantCapture);
 
     if (isAmbiguousEnPassant && !useForcePower && !options.enPassantChoice) {
         return { kind: 'ambiguous_en_passant', from, to };
@@ -513,17 +717,18 @@ export const resolveMove = (
 
     // Resolve the ambiguous en passant as "move without capturing": keep pawn power.
     if (isAmbiguousEnPassant && options.enPassantChoice === 'move') {
-        pieceToMove.power = PieceType.Pawn;
-        pieceToMove.hasMoved = true;
-        newBoard[to.row][to.col] = pieceToMove;
-        newBoard[from.row][from.col] = null;
+        movingPiece.power = PieceType.Pawn;
+        movingPiece.hasMoved = true;
+        boardAfter[to.row][to.col] = movingPiece;
+        boardAfter[from.row][from.col] = null;
+
         return {
             kind: 'move',
-            board: newBoard,
+            board: boardAfter,
             capturedPieces: newCapturedPieces,
             enPassantTarget: null,
             resetHalfmoveClock: true,
-            movingPiece: pieceToMove,
+            movingPiece,
             capturedPiece: null,
             promotion: null,
             wasPowerMove,
@@ -532,171 +737,54 @@ export const resolveMove = (
         };
     }
 
-    let actualCapturedPiece: Piece | null = capturedPieceOnTarget;
+    let capturedPiece: Piece | null = capturedPieceOnTarget;
     if (isEnPassantCapture) {
-        actualCapturedPiece = newBoard[from.row][to.col];
-        newBoard[from.row][to.col] = null;
+        capturedPiece = boardAfter[from.row][to.col] ?? null;
+        boardAfter[from.row][to.col] = null;
     }
 
-    const wasCapture = !!actualCapturedPiece;
+    const wasCapture = !!capturedPiece;
     let acquiredPower: PieceType | null = null;
     let kingCaptured = false;
-
-    if (wasCapture && actualCapturedPiece) {
-        resetHalfmoveClock = true;
-        acquiredPower = actualCapturedPiece.originalType;
-        newCapturedPieces[actualCapturedPiece.color].push(actualCapturedPiece);
-
-        if (actualCapturedPiece.isKing || actualCapturedPiece.originalType === PieceType.King) {
-            kingCaptured = true;
-        }
+    if (capturedPiece) {
+        acquiredPower = capturedPiece.originalType;
+        newCapturedPieces[capturedPiece.color].push(capturedPiece);
+        kingCaptured = capturedPiece.isKing || capturedPiece.originalType === PieceType.King;
     }
 
-    const isCastle = isCastleMove({
+    const ctx: ResolveMoveContext = {
         boardBefore: board,
-        piece: pieceToMove,
+        boardAfter,
+        newCapturedPieces,
         from,
         to,
-        captured: !!actualCapturedPiece,
+        options,
+        movingPiece,
+        capturedPiece,
+        acquiredPower,
+        resetHalfmoveClock: movingPiece.type === PieceType.Pawn || wasCapture,
         wasPowerMove,
+        wasAmbiguousMove,
+        useForcePower,
         wasForcedPowerMove,
-    });
+    };
 
     if (kingCaptured) {
-        pieceToMove.power = acquiredPower;
-        pieceToMove.hasMoved = true;
-        newBoard[to.row][to.col] = pieceToMove;
-        newBoard[from.row][from.col] = null;
-
-        return {
-            kind: 'move',
-            board: newBoard,
-            capturedPieces: newCapturedPieces,
-            enPassantTarget: null,
-            resetHalfmoveClock,
-            movingPiece: pieceToMove,
-            capturedPiece: actualCapturedPiece,
-            promotion: null,
-            wasPowerMove,
-            wasForcedPowerMove,
-            kingCaptured: true,
-        };
+        return resolveKingCapture(ctx);
     }
 
     const promotionRank = turn === Color.White ? 0 : 7;
     const isMovingToPromotionRank = to.row === promotionRank;
-    const hasPawnAbility = pieceToMove.type === PieceType.Pawn || pieceToMove.power === PieceType.Pawn;
+    const hasPawnAbility = movingPiece.type === PieceType.Pawn || movingPiece.power === PieceType.Pawn;
     const isCapturingPawnOnPromotionRank = wasCapture &&
-        actualCapturedPiece?.originalType === PieceType.Pawn &&
+        capturedPiece?.originalType === PieceType.Pawn &&
         isMovingToPromotionRank;
 
     if ((isMovingToPromotionRank && hasPawnAbility) || isCapturingPawnOnPromotionRank) {
-        let powerAfterPromotion: PieceType | null = null;
-        if (wasForcedPowerMove) {
-            powerAfterPromotion = null;
-        } else if (isCapturingPawnOnPromotionRank) {
-            powerAfterPromotion = null;
-        } else if (wasCapture && actualCapturedPiece) {
-            powerAfterPromotion = actualCapturedPiece.originalType === PieceType.Pawn ? null : actualCapturedPiece.originalType;
-        } else {
-            if (pieceToMove.originalType === PieceType.Pawn && !wasPowerMove) {
-                powerAfterPromotion = pieceToMove.power === PieceType.Pawn ? null : pieceToMove.power;
-            } else {
-                powerAfterPromotion = null;
-            }
-        }
-
-        if (options.promotion) {
-            const promotedPiece: Piece = {
-                ...pieceToMove,
-                type: options.promotion,
-                originalType: pieceToMove.originalType,
-                isKing: pieceToMove.isKing || pieceToMove.originalType === PieceType.King,
-                hasMoved: true,
-                power: powerAfterPromotion,
-            };
-            newBoard[to.row][to.col] = promotedPiece;
-            newBoard[from.row][from.col] = null;
-
-            return {
-                kind: 'move',
-                board: newBoard,
-                capturedPieces: newCapturedPieces,
-                enPassantTarget: null,
-                resetHalfmoveClock: true,
-                movingPiece: pieceToMove,
-                capturedPiece: actualCapturedPiece,
-                promotion: options.promotion,
-                wasPowerMove,
-                wasForcedPowerMove,
-                kingCaptured: false,
-            };
-        }
-
-        pieceToMove.hasMoved = true;
-        newBoard[to.row][to.col] = pieceToMove;
-        newBoard[from.row][from.col] = null;
-
-        return {
-            kind: 'promotion',
-            board: newBoard,
-            capturedPieces: newCapturedPieces,
-            resetHalfmoveClock: true,
-            movingPiece: pieceToMove,
-            capturedPiece: actualCapturedPiece,
-            wasPowerMove,
-            wasForcedPowerMove,
-            promotionData: {
-                from,
-                position: to,
-                promotingPiece: pieceToMove,
-                powerAfterPromotion,
-                capturedPiece: actualCapturedPiece,
-            },
-        };
+        return resolvePromotion(ctx, isCapturingPawnOnPromotionRank);
     }
 
-    let powerAfterMove = pieceToMove.power;
-    if (wasCapture) {
-        powerAfterMove = acquiredPower;
-    } else if (useForcePower && wasAmbiguousMove) {
-        powerAfterMove = null;
-    } else if (wasPowerMove) {
-        powerAfterMove = null;
-    }
-
-    pieceToMove.power = powerAfterMove;
-    pieceToMove.hasMoved = true;
-    newBoard[to.row][to.col] = pieceToMove;
-    newBoard[from.row][from.col] = null;
-
-    if (isCastle) {
-        const rookCol = to.col === 6 ? 7 : 0;
-        const newRookCol = to.col === 6 ? 5 : 3;
-        const rook = newBoard[from.row][rookCol];
-        if (rook?.type === PieceType.Rook && rook.color === pieceToMove.color && !rook.hasMoved) {
-            newBoard[from.row][newRookCol] = { ...rook, hasMoved: true };
-            newBoard[from.row][rookCol] = null;
-        }
-    }
-
-    const nextEnPassantTarget: Position | null = (pieceToMove.type === PieceType.Pawn && Math.abs(to.row - from.row) === 2)
-        ? { row: from.row + (to.row - from.row) / 2, col: from.col }
-        : null;
-
-    return {
-        kind: 'move',
-        board: newBoard,
-        capturedPieces: newCapturedPieces,
-        enPassantTarget: nextEnPassantTarget,
-        resetHalfmoveClock,
-        movingPiece: pieceToMove,
-        capturedPiece: actualCapturedPiece,
-        promotion: null,
-        wasPowerMove,
-        wasForcedPowerMove,
-        kingCaptured: false,
-    };
+    return resolveStandardMove(ctx);
 };
 
 export const findKingPosition = (board: BoardState, color: Color): Position | null => {
@@ -981,6 +1069,113 @@ export const createMoveRecord = (
     }
 
     return move;
+};
+
+export interface TurnFinalizationInput {
+    board: BoardState;
+    boardBefore: BoardState;
+    turn: Color;
+    halfmoveClock: number;
+    positionHistory: Record<string, number>;
+    resetHalfmoveClock: boolean;
+    capturedPieces: Record<Color, Piece[]>;
+    enPassantTarget: Position | null;
+    moveHistory?: Move[];
+    move: { from: Position; to: Position } | null;
+    movingPiece?: Piece | null;
+    capturedPiece?: Piece | null;
+    promotion?: PieceType | null;
+    isForcePower?: boolean;
+}
+
+export interface TurnFinalizationResult {
+    nextTurn: Color;
+    halfmoveClock: number;
+    positionHistory: Record<string, number>;
+    status: GameStatus;
+    winner: string | null;
+    moveRecord: Move | null;
+    moveHistory: Move[];
+}
+
+// Shared turn finalization for live play and analysis: draw/checkmate detection,
+// repetition tracking and move-record creation.
+export const finalizeTurnState = ({
+    board,
+    boardBefore,
+    turn,
+    halfmoveClock,
+    positionHistory,
+    resetHalfmoveClock,
+    capturedPieces,
+    enPassantTarget,
+    moveHistory,
+    move,
+    movingPiece,
+    capturedPiece,
+    promotion,
+    isForcePower,
+}: TurnFinalizationInput): TurnFinalizationResult => {
+    const nextTurn = turn === Color.White ? Color.Black : Color.White;
+    const newHalfmoveClock = resetHalfmoveClock ? 0 : halfmoveClock + 1;
+    const key = generateBoardKey(board, nextTurn, enPassantTarget);
+    const isIrreversible = !!capturedPiece || movingPiece?.type === PieceType.Pawn;
+    const newCount = isIrreversible ? 1 : (positionHistory[key] || 0) + 1;
+    const newPositionHistory = isIrreversible ? { [key]: 1 } : { ...positionHistory, [key]: newCount };
+
+    let status: GameStatus = 'playing';
+    let winner: string | null = null;
+    const moverName = turn.charAt(0).toUpperCase() + turn.slice(1);
+
+    if (newHalfmoveClock >= 100) {
+        status = 'draw_fiftyMove';
+    } else if (newCount >= 3) {
+        status = 'draw_threefold';
+    } else if (isInsufficientMaterial(board)) {
+        status = 'draw_insufficient';
+    } else {
+        const capturedKing =
+            capturedPieces.white.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King) ||
+            capturedPieces.black.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King);
+        if (capturedKing) {
+            status = 'kingCaptured';
+            winner = moverName;
+        } else if (!hasLegalMoves(board, nextTurn, enPassantTarget) && !canCaptureKing(board, nextTurn)) {
+            status = isKingInCheck(board, nextTurn) ? 'checkmate' : 'stalemate';
+            if (status === 'checkmate') {
+                winner = moverName;
+            }
+        }
+    }
+
+    const newMoveHistory = [...(moveHistory || [])];
+    let moveRecord: Move | null = null;
+    if (move) {
+        const piece = movingPiece || boardBefore[move.from.row]?.[move.from.col];
+        if (piece) {
+            moveRecord = createMoveRecord(
+                boardBefore,
+                board,
+                move.from,
+                move.to,
+                piece,
+                capturedPiece || null,
+                promotion || null,
+                !!isForcePower
+            );
+            newMoveHistory.push(moveRecord);
+        }
+    }
+
+    return {
+        nextTurn,
+        halfmoveClock: newHalfmoveClock,
+        positionHistory: newPositionHistory,
+        status,
+        winner,
+        moveRecord,
+        moveHistory: newMoveHistory,
+    };
 };
 
 export const getBoardBeforePromotion = (boardAfter: BoardState, promotionData: PromotionData): BoardState => {

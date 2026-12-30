@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { BoardState, Color, GameStatus, PieceType, Position, GameState, PromotionData, Piece, Move } from '../types';
-import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, boardToFen, boardToKrachtschaakFen, fenToBoard, generatePGN, isInsufficientMaterial, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, isCastleShape, isCastleNotation } from '../utils/game';
+import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, boardToFen, boardToKrachtschaakFen, fenToBoard, generatePGN, isInsufficientMaterial, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, isCastleShape, isCastleNotation, finalizeTurnState } from '../utils/game';
 import { playMoveSound, playCaptureSound, playWinSound, playDrawSound, playLossSound } from '../utils/sounds';
 import { saveAnalysis, loadAnalysis, generateId, AnalysisFolder, SavedAnalysis, listenToAnalysis, updateAnalysisNode, updateCurrentNodeId } from '../utils/analysisFirebase';
 import { getAllFolders } from '../utils/analysisFirebase';
@@ -1420,75 +1420,43 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
         promotion?: PieceType | null,
         moveDetails?: { isForcePower?: boolean },
     ) => {
-        const nextTurn = turn === Color.White ? Color.Black : Color.White;
-        const newHalfmoveClock = resetClock ? 0 : halfmoveClock + 1;
-        const key = generateBoardKey(currentBoard, nextTurn, nextEnPassantTarget);
-        const isIrreversible = !!capturedPiece || movingPiece.type === PieceType.Pawn;
-        const newCount = isIrreversible ? 1 : (positionHistory[key] || 0) + 1;
-        const newPositionHistory = isIrreversible ? { [key]: 1 } : { ...positionHistory, [key]: newCount };
-        let newStatus: GameStatus = 'playing';
-        let newWinner: string | null = null;
-
-        if (newHalfmoveClock >= 100) {
-            newStatus = 'draw_fiftyMove';
-        } else if (newCount >= 3) {
-            newStatus = 'draw_threefold';
-        } else if (isInsufficientMaterial(currentBoard)) {
-            newStatus = 'draw_insufficient';
-        } else {
-            const capturedKing = newCaptured.white.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King) ||
-                newCaptured.black.some(p => p.isKing || p.originalType === PieceType.King || p.type === PieceType.King || p.power === PieceType.King);
-            if (capturedKing) {
-                newStatus = 'kingCaptured';
-                newWinner = nextTurn === Color.White ? 'Black' : 'White'; // Fixed winner logic: turn is the one who just moved
-            } else {
-                const hasStandardLegalMoves = hasLegalMoves(currentBoard, nextTurn, nextEnPassantTarget);
-                const canPlayerCaptureKing = canCaptureKing(currentBoard, nextTurn);
-
-                if (!hasStandardLegalMoves && !canPlayerCaptureKing) {
-                    const isPlayerInCheck = isKingInCheck(currentBoard, nextTurn);
-                    if (isPlayerInCheck) {
-                        newStatus = 'checkmate';
-                        newWinner = nextTurn === Color.White ? 'Black' : 'White';
-                    } else {
-                        newStatus = 'stalemate';
-                    }
-                }
-            }
-        }
-
-        const moveData = createMoveRecord(
+        const finalization = finalizeTurnState({
+            board: currentBoard,
             boardBefore,
-            currentBoard,
-            move.from,
-            move.to,
+            turn,
+            halfmoveClock,
+            positionHistory,
+            resetHalfmoveClock: resetClock,
+            capturedPieces: newCaptured,
+            enPassantTarget: nextEnPassantTarget,
+            moveHistory,
+            move,
             movingPiece,
             capturedPiece,
-            promotion || null,
-            !!moveDetails?.isForcePower
-        );
-        const newMoveHistory = [...moveHistory, moveData];
+            promotion,
+            isForcePower: moveDetails?.isForcePower,
+        });
 
         const newState: GameState = {
             ...getCurrentState(),
             board: currentBoard,
-            turn: nextTurn,
-            halfmoveClock: newHalfmoveClock,
-            positionHistory: newPositionHistory,
+            turn: finalization.nextTurn,
+            halfmoveClock: finalization.halfmoveClock,
+            positionHistory: finalization.positionHistory,
             enPassantTarget: nextEnPassantTarget,
-            status: newStatus,
-            winner: newWinner,
+            status: finalization.status,
+            winner: finalization.winner,
             capturedPieces: newCaptured,
-            moveHistory: newMoveHistory,
+            moveHistory: finalization.moveHistory,
             lastMove: move,
             promotionData: null,
             ambiguousEnPassantData: null
         };
 
         // Play sounds
-        if (newStatus === 'checkmate' || newStatus === 'kingCaptured') {
+        if (finalization.status === 'checkmate' || finalization.status === 'kingCaptured') {
             playWinSound();
-        } else if (newStatus === 'stalemate' || newStatus === 'draw_threefold' || newStatus === 'draw_fiftyMove' || newStatus === 'draw_insufficient') {
+        } else if (finalization.status === 'stalemate' || finalization.status === 'draw_threefold' || finalization.status === 'draw_fiftyMove' || finalization.status === 'draw_insufficient') {
             playDrawSound();
         } else {
             const isCapture = !!capturedPiece;
@@ -1499,7 +1467,7 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
             }
         }
 
-        commitNewState(newState, moveData.notation);
+        commitNewState(newState, finalization.moveRecord?.notation ?? '');
     };
 
     const applyEngineMove = (move: Move) => {
