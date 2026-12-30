@@ -356,6 +356,89 @@ export const isAmbiguousMove = (board: BoardState, from: Position, to: Position,
     return isPower; // It's ambiguous if it's both a standard move and a power move.
 };
 
+// A King moving two files along its own rank is the only move shape that can
+// represent castling, though it can also be a King power move.
+export const isCastleShape = (pieceType: PieceType, from: Position, to: Position): boolean =>
+    pieceType === PieceType.King &&
+    from.row === to.row &&
+    Math.abs(to.col - from.col) === 2;
+
+export const isCastleNotation = (notation?: string | null): boolean =>
+    /^O-O(?:-O)?\^?$/.test(notation || '');
+
+export interface CastleMoveContext {
+    boardBefore: BoardState;
+    boardAfter?: BoardState;
+    piece: Piece;
+    from: Position;
+    to: Position;
+    captured: boolean;
+    /** Explicit recorded flag; authoritative when present. */
+    isCastle?: boolean;
+    /** Legacy record notation fallback. */
+    notation?: string | null;
+    /** Known move-execution metadata. */
+    wasPowerMove?: boolean;
+    wasForcedPowerMove?: boolean;
+    /** Legacy replay metadata fallback. */
+    isForcePower?: boolean;
+    powerConsumed?: boolean;
+    powerBefore?: PieceType | null;
+    afterPower?: PieceType | null;
+}
+
+// Single source of truth for deciding whether a move is castling across live
+// play, move-record creation, analysis and legacy replay.
+export const isCastleMove = ({
+    boardBefore,
+    boardAfter,
+    piece,
+    from,
+    to,
+    captured,
+    isCastle,
+    notation,
+    wasPowerMove,
+    wasForcedPowerMove,
+    isForcePower,
+    powerConsumed,
+    powerBefore,
+    afterPower,
+}: CastleMoveContext): boolean => {
+    if (captured) return false;
+    if (!isCastleShape(piece.type, from, to)) return false;
+    if (isCastle !== undefined) return isCastle;
+
+    if (boardAfter) {
+        const rookFromCol = to.col > from.col ? 7 : 0;
+        const rookToCol = to.col > from.col ? 5 : 3;
+        const beforeRook = boardBefore[from.row]?.[rookFromCol];
+        const afterRook = boardAfter[from.row]?.[rookToCol];
+        return !!beforeRook &&
+            beforeRook.type === PieceType.Rook &&
+            beforeRook.color === piece.color &&
+            !boardBefore[from.row]?.[rookToCol] &&
+            !!afterRook &&
+            afterRook.type === PieceType.Rook &&
+            afterRook.color === piece.color &&
+            !boardAfter[from.row]?.[rookFromCol];
+    }
+
+    if (isCastleNotation(notation)) return true;
+    if (wasPowerMove || wasForcedPowerMove) return false;
+    if (wasPowerMove !== undefined || wasForcedPowerMove !== undefined) return true;
+
+    // Legacy records without explicit castle metadata: a King power move
+    // consumes the power, whereas castling preserves the King's power.
+    if (isForcePower || powerConsumed) return false;
+    if (powerBefore !== undefined) {
+        return !(!!powerBefore && afterPower === null);
+    }
+
+    const kingOnBoard = boardBefore[from.row]?.[from.col];
+    return !piece.power && !(kingOnBoard && kingOnBoard.power);
+};
+
 export interface ResolveMoveOptions {
     isForcePower?: boolean;
     enPassantChoice?: 'move' | 'capture' | null;
@@ -469,9 +552,15 @@ export const resolveMove = (
         }
     }
 
-    const isPotentialCastle = pieceToMove.type === PieceType.King &&
-        from.row === to.row &&
-        Math.abs(to.col - from.col) === 2;
+    const isCastle = isCastleMove({
+        boardBefore: board,
+        piece: pieceToMove,
+        from,
+        to,
+        captured: !!actualCapturedPiece,
+        wasPowerMove,
+        wasForcedPowerMove,
+    });
 
     if (kingCaptured) {
         pieceToMove.power = acquiredPower;
@@ -581,7 +670,7 @@ export const resolveMove = (
     newBoard[to.row][to.col] = pieceToMove;
     newBoard[from.row][from.col] = null;
 
-    if (isPotentialCastle && !wasCapture && !wasPowerMove && !wasForcedPowerMove) {
+    if (isCastle) {
         const rookCol = to.col === 6 ? 7 : 0;
         const newRookCol = to.col === 6 ? 5 : 3;
         const rook = newBoard[from.row][rookCol];
@@ -791,21 +880,19 @@ export const getNotation = (
     const fromSquare = `${cols[from.col]}${rows[from.row]}`;
     const toSquare = `${cols[to.col]}${rows[to.row]}`;
 
-    if (
-        piece.originalType === PieceType.King &&
-        from.row === to.row &&
-        Math.abs(to.col - from.col) === 2 &&
-        !captured
-    ) {
-        const kingFromBoard = board[from.row][from.col];
-        const castleMove = isCastle ?? (!piece.power && !(kingFromBoard && kingFromBoard.power));
-        if (castleMove) {
-            let notation = to.col > from.col ? 'O-O' : 'O-O-O';
-            if (isForcePower) {
-                notation += '^';
-            }
-            return notation;
+    if (isCastleMove({
+        boardBefore: board,
+        piece,
+        from,
+        to,
+        captured: !!captured,
+        isCastle,
+    })) {
+        let notation = to.col > from.col ? 'O-O' : 'O-O-O';
+        if (isForcePower) {
+            notation += '^';
         }
+        return notation;
     }
 
     let pieceChar = '';
@@ -853,23 +940,14 @@ export const createMoveRecord = (
     promotion: PieceType | null,
     isForcePower: boolean = false
 ): Move => {
-    const twoFiles = from.row === to.row && Math.abs(to.col - from.col) === 2;
-
-    let isCastle = false;
-    if (movingPiece.originalType === PieceType.King && twoFiles && !capturedPiece) {
-        const rookFromCol = to.col > from.col ? 7 : 0;
-        const rookToCol = to.col > from.col ? 5 : 3;
-        const beforeRook = boardBefore[from.row]?.[rookFromCol];
-        const afterRook = boardAfter[from.row]?.[rookToCol];
-        isCastle = !!beforeRook &&
-            beforeRook.type === PieceType.Rook &&
-            beforeRook.color === movingPiece.color &&
-            !boardBefore[from.row]?.[rookToCol] &&
-            !!afterRook &&
-            afterRook.type === PieceType.Rook &&
-            afterRook.color === movingPiece.color &&
-            !boardAfter[from.row]?.[rookFromCol];
-    }
+    const isCastle = isCastleMove({
+        boardBefore,
+        boardAfter,
+        piece: movingPiece,
+        from,
+        to,
+        captured: !!capturedPiece,
+    });
 
     const notation = getNotation(boardBefore, from, to, movingPiece, capturedPiece, promotion, isForcePower, isCastle);
     const pieceOnNewBoard = boardAfter[to.row]?.[to.col];
@@ -950,21 +1028,21 @@ export const applyMoveToBoard = (board: BoardState, move: Move): BoardState => {
     }
 
     // Castling: only when this was actually a castle, never for a King power move.
-    // Legacy records have no isCastle flag and used notation like "Ke1-g1", so fall
-    // back to the old behaviour unless the record shows a King power move was used.
-    const notationIsCastle = /^O-O(?:-O)?\^?$/.test(move.notation || '');
-    const legacyKingPowerMove = move.afterPower === null && !!powerBefore;
-    const seenAsCastle = move.isCastle ?? (
-        notationIsCastle || (
-            move.piece === PieceType.King &&
-            move.from.row === move.to.row &&
-            Math.abs(move.from.col - move.to.col) === 2 &&
-            !move.captured &&
-            !move.powerConsumed &&
-            !move.isForcePower &&
-            !legacyKingPowerMove
-        )
-    );
+    // Legacy records have no isCastle flag and used notation like "Ke1-g1", so
+    // isCastleMove applies the shared legacy fallback.
+    const seenAsCastle = isCastleMove({
+        boardBefore: board,
+        piece,
+        from: move.from,
+        to: move.to,
+        captured: !!move.captured,
+        isCastle: move.isCastle,
+        notation: move.notation,
+        isForcePower: !!move.isForcePower,
+        powerConsumed: !!move.powerConsumed,
+        powerBefore,
+        afterPower: move.afterPower,
+    });
 
     if (seenAsCastle) {
         const isKingside = move.to.col > move.from.col;

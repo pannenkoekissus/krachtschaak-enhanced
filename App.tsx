@@ -14,7 +14,7 @@ import AnalysisManager from './components/AnalysisManager';
 import Tournament from './components/Tournament';
 import ConfirmationModal from './components/ConfirmationModal';
 import { BoardState, Color, GameStatus, PieceType, Position, GameState, PromotionData, Piece, GameMode, TimerSettings, PlayerInfo, SentChallenge, Move, ChatMessage, LobbyGame, IncomingChallenge, AutoSetting } from './types';
-import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion } from './utils/game';
+import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove } from './utils/game';
 import { getRatingCategory, RatingCategory, RATING_CATEGORIES } from './utils/ratings';
 import { getSharedFolders, getPublicFolders } from './utils/analysisFirebase';
 import { updatePairing, updatePlayerScore, recalculateTiebreaks } from './utils/tournamentFirebase';
@@ -4670,11 +4670,15 @@ const App: React.FC = () => {
     const pendingPremovePowerMove = !!pendingPremove && isPowerMove(board, pendingPremove.from, pendingPremove.to, enPassantTarget);
     const pendingPremoveForcedPower = !!pendingPremove && pendingPremove.isForcePower && isAmbiguousMove(board, pendingPremove.from, pendingPremove.to, enPassantTarget);
     const pendingPremoveIsCastle = !!pendingPremove && !!pendingPremovePiece &&
-        pendingPremovePiece.originalType === PieceType.King &&
-        pendingPremove.from.row === pendingPremove.to.row &&
-        Math.abs(pendingPremove.to.col - pendingPremove.from.col) === 2 &&
-        !pendingPremovePowerMove &&
-        !pendingPremoveForcedPower;
+        isCastleMove({
+            boardBefore: board,
+            piece: pendingPremovePiece,
+            from: pendingPremove.from,
+            to: pendingPremove.to,
+            captured: false,
+            wasPowerMove: pendingPremovePowerMove,
+            wasForcedPowerMove: pendingPremoveForcedPower,
+        });
     const moveNotation = pendingCommitState?.moveHistory?.[pendingCommitState.moveHistory.length - 1]?.notation || (pendingPremove && pendingPremovePiece ? getNotation(board, pendingPremove.from, pendingPremove.to, pendingPremovePiece, null, null, pendingPremoveForcedPower, pendingPremoveIsCastle) : '');
 
     return (

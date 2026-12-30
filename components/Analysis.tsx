@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { BoardState, Color, GameStatus, PieceType, Position, GameState, PromotionData, Piece, Move } from '../types';
-import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, boardToFen, boardToKrachtschaakFen, fenToBoard, generatePGN, isInsufficientMaterial, resolveMove, createMoveRecord, getBoardBeforePromotion } from '../utils/game';
+import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, boardToFen, boardToKrachtschaakFen, fenToBoard, generatePGN, isInsufficientMaterial, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, isCastleShape, isCastleNotation } from '../utils/game';
 import { playMoveSound, playCaptureSound, playWinSound, playDrawSound, playLossSound } from '../utils/sounds';
 import { saveAnalysis, loadAnalysis, generateId, AnalysisFolder, SavedAnalysis, listenToAnalysis, updateAnalysisNode, updateCurrentNodeId } from '../utils/analysisFirebase';
 import { getAllFolders } from '../utils/analysisFirebase';
@@ -58,9 +58,9 @@ const movesAreEquivalent = (a: Move, b: Move): boolean => {
 
     if (!hasExplicitMetadata(a) || !hasExplicitMetadata(b)) {
         if (a.notation !== b.notation) {
-            const isCastleMove = a.piece === PieceType.King && a.from.row === a.to.row && Math.abs(a.to.col - a.from.col) === 2;
-            const isCastleNotation = /^O-O(?:-O)?\^?$/.test(a.notation || '') || /^O-O(?:-O)?\^?$/.test(b.notation || '');
-            if (!(isCastleMove && isCastleNotation)) return false;
+            const hasCastleShape = isCastleShape(a.piece, a.from, a.to);
+            const hasCastleNotation = isCastleNotation(a.notation) || isCastleNotation(b.notation);
+            if (!(hasCastleShape && hasCastleNotation)) return false;
         }
     }
 
@@ -862,8 +862,8 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
         const doesMoveMatchSAN = (from: Position, to: Position, piece: Piece, capturedPiece: Piece | null, promotion: PieceType | null, sanNotation: string) => {
             const cleanSan = sanNotation.replace(/[+#!\?\^]/g, '');
             // check castling
-            if (cleanSan === 'O-O' || cleanSan === '0-0') return piece.originalType === PieceType.King && to.col - from.col === 2;
-            if (cleanSan === 'O-O-O' || cleanSan === '0-0-0') return piece.originalType === PieceType.King && from.col - to.col === 2;
+            if (cleanSan === 'O-O' || cleanSan === '0-0') return isCastleShape(piece.originalType, from, to) && to.col - from.col === 2;
+            if (cleanSan === 'O-O-O' || cleanSan === '0-0-0') return isCastleShape(piece.originalType, from, to) && from.col - to.col === 2;
 
             const match = cleanSan.match(/^([KQRBN])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=?([QRBN]))?$/);
             if (!match) return false;
@@ -982,12 +982,15 @@ const Analysis: React.FC<AnalysisProps> = ({ initialState, onBack, analysisId, a
                             const isForcePowerFlag = notation.includes('^');
                             const wasPowerMove = isPowerMove(tempBoard, from, to, tempEp);
                             const wasAmbiguousMove = isAmbiguousMove(tempBoard, from, to, tempEp);
-                            const isCastle = piece.originalType === PieceType.King &&
-                                from.row === to.row &&
-                                Math.abs(to.col - from.col) === 2 &&
-                                !capturedPiece &&
-                                !wasPowerMove &&
-                                !(isForcePowerFlag && wasAmbiguousMove);
+                            const isCastle = isCastleMove({
+                                boardBefore: tempBoard,
+                                piece,
+                                from,
+                                to,
+                                captured: !!capturedPiece,
+                                wasPowerMove,
+                                wasForcedPowerMove: isForcePowerFlag && wasAmbiguousMove,
+                            });
 
                             const buildMoveData = (n: string, prom: PieceType | null) => {
                                 let powerAfterMove = piece.power;
