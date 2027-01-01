@@ -2868,6 +2868,31 @@ const App: React.FC = () => {
         setValidMoves(allMoves);
     }, [selectedPiece, board, turn, myOnlineColor, enPassantTarget, status, gameMode, localPromotionState, localAmbiguousEnPassantState]);
 
+    // Keep the dragged piece selected with up-to-date move indicators even if a
+    // premove execution resets the selection while the drag is still in progress.
+    useEffect(() => {
+        const dragOrigin = dragOriginRef.current;
+        if (!dragOrigin || status !== 'playing' || localPromotionState || localAmbiguousEnPassantState || reviewingHistoryIndex !== null) return;
+
+        const piece = board[dragOrigin.row]?.[dragOrigin.col];
+        const activeColor = gameMode === 'online_playing' && myOnlineColor ? myOnlineColor : turn;
+        if (!piece || piece.color !== activeColor) return;
+
+        const isMyTurn = gameMode !== 'online_playing' || turn === myOnlineColor;
+        if (!isMyTurn && !premovesEnabled) return;
+
+        const moves = getValidMoves(board, dragOrigin, enPassantTarget, true, !isMyTurn);
+        if (!selectedPiece || selectedPiece.row !== dragOrigin.row || selectedPiece.col !== dragOrigin.col) {
+            setSelectedPiece({ row: dragOrigin.row, col: dragOrigin.col });
+        }
+        setValidMoves(prev => {
+            if (prev.length === moves.length && prev.every((p, i) => p.row === moves[i].row && p.col === moves[i].col)) {
+                return prev;
+            }
+            return moves;
+        });
+    }, [board, turn, myOnlineColor, enPassantTarget, status, gameMode, premovesEnabled, selectedPiece, localPromotionState, localAmbiguousEnPassantState, reviewingHistoryIndex]);
+
     const handleSquareClick = useCallback((row: number, col: number, dragFrom?: Position) => {
         if (reviewingHistoryIndex !== null) {
             return;
@@ -3458,6 +3483,14 @@ const App: React.FC = () => {
         // Don't clear selected piece immediately to allow premove logic to see it
     };
 
+    const handleTouchDragStart = (from: Position) => {
+        dragOriginRef.current = from;
+    };
+
+    const handleTouchDragEnd = () => {
+        dragOriginRef.current = null;
+    };
+
     const isDailyGame = timerSettings && 'daysPerMove' in timerSettings;
     const currentShowPowerPieces = gameShowPowerPieces !== undefined ? gameShowPowerPieces : showPowerPieces;
     const currentShowPowerRings = gameShowPowerRings !== undefined ? gameShowPowerRings : showPowerRings;
@@ -3772,6 +3805,8 @@ const App: React.FC = () => {
                                 onBoardMouseDown={handleBoardMouseDown}
                                 onBoardMouseUp={handleBoardMouseUp}
                                 onBoardContextMenu={handleBoardContextMenu}
+                                onTouchDragStart={handleTouchDragStart}
+                                onTouchDragEnd={handleTouchDragEnd}
                                 showPowerPieces={currentShowPowerPieces}
                                 showPowerRings={currentShowPowerRings}
                                 showOriginalType={currentShowOriginalType}

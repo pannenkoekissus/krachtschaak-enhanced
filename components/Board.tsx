@@ -29,6 +29,8 @@ interface BoardProps {
     showOriginalType?: boolean;
     allowTouchDragging?: boolean;
     onPieceTouchDropOutside?: (from: Position) => void;
+    onTouchDragStart?: (from: Position) => void;
+    onTouchDragEnd?: () => void;
 }
 
 const Board: React.FC<BoardProps> = ({
@@ -36,7 +38,7 @@ const Board: React.FC<BoardProps> = ({
     onPieceDragStart, onPieceDragEnd, onSquareDrop, draggedPiece, premove,
     lastMove, highlightedSquares, arrows, onBoardMouseDown, onBoardMouseUp, onBoardContextMenu,
     showPowerPieces = true, showPowerRings = true, showOriginalType = true,
-    allowTouchDragging = true, onPieceTouchDropOutside
+    allowTouchDragging = true, onPieceTouchDropOutside, onTouchDragStart, onTouchDragEnd
 }) => {
     const [touchDragging, setTouchDragging] = useState<{ from: Position; x: number; y: number; startX: number; startY: number; piece: any; selectedAtStart: boolean; isVisualDrag: boolean } | null>(null);
     const touchTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -115,6 +117,9 @@ const Board: React.FC<BoardProps> = ({
 
             // Also update state for the visual drag-ghost (which will appear after a delay)
             if (allowTouchDragging) {
+                if (piece) {
+                    onTouchDragStart?.({ row, col });
+                }
                 setTouchDragging({
                     from: { row, col },
                     x: touch.clientX,
@@ -274,6 +279,7 @@ const Board: React.FC<BoardProps> = ({
         // Prevent the browser from firing a 'click' event after a completed drag/long-press
         if (e.cancelable) e.preventDefault();
         setTouchDragging(null);
+        onTouchDragEnd?.();
     };
 
     const getSquareCenter = useCallback((row: number, col: number) => {
