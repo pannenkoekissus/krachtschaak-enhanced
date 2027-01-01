@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { playMoveSound, playCaptureSound, playWinSound, playLossSound, playDrawSound, playLowTimeSound } from './utils/sounds';
 import Board from './components/Board';
 import GameOverlay from './components/GameOverlay';
+import { getGameOverlayAction } from './utils/gameOverlay';
 import PieceComponent from './components/Piece';
 import OnlineLobby from './components/OnlineLobby';
 import GameReview from './components/GameReview';
@@ -2177,7 +2178,7 @@ const App: React.FC = () => {
             }
         }
 
-        if (analysisReturnTo) {
+        if (gameMode === 'analysis' && analysisReturnTo) {
             setGameMode(analysisReturnTo.mode);
             setLobbyView(analysisReturnTo.lobbyView);
             setReviewingGame(analysisReturnTo.reviewingGame);
@@ -2618,16 +2619,17 @@ const App: React.FC = () => {
     };
 
     const handlePlayAgain = () => {
-        if (gameMode === 'online_playing') {
+        if (gameMode !== 'local') {
             handleBackToMenu();
-        } else {
-            //Maak de schone staat
-            const newLocalState = resetGame('local', timerSettings);
-
-            //Pas de schone staat toe op alle component states (board, turn, status, etc.)
-            loadGameState(newLocalState);
-            setShowLocalSetup(true);
+            return;
         }
+
+        //Maak de schone staat
+        const newLocalState = resetGame('local', timerSettings);
+
+        //Pas de schone staat toe op alle component states (board, turn, status, etc.)
+        loadGameState(newLocalState);
+        setShowLocalSetup(true);
     };
 
     const clearHighlightsAndArrows = () => {
@@ -3698,7 +3700,8 @@ const App: React.FC = () => {
                     </div>
                     <div className="w-full relative">
                         <GameOverlay
-                            status={effectiveStatus} winner={winner} onRestart={handlePlayAgain}
+                            status={effectiveStatus} winner={winner}
+                            onRestart={getGameOverlayAction(gameMode) === 'restart' ? handlePlayAgain : handleBackToMenu}
                             onPromote={handlePromotion} promotionData={localPromotionState || promotionData}
                             onResolveAmbiguousEnPassant={resolveAmbiguousEnPassant}
                             gameMode={gameMode}
