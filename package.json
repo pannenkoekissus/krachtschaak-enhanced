@@ -44,9 +44,9 @@
     }
   },
   "allowScripts": {
-    "@firebase/util@1.13.0": true,
     "esbuild@0.25.12": true,
     "sharp@0.34.5": true,
-    "protobufjs@7.6.5": true
+    "@firebase/util@1.15.4": true,
+    "protobufjs@7.6.6": true
   }
 }
