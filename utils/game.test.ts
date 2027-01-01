@@ -10,6 +10,7 @@ import {
     isPromotionMove,
     fenToBoard,
     isKingInCheck,
+    relocateDragOriginForPremove,
 } from './game';
 
 const piece = (
@@ -426,5 +427,22 @@ describe('turn finalization', () => {
 
         expect(result.status).toBe('draw_fiftyMove');
         expect(result.halfmoveClock).toBe(100);
+    });
+});
+
+describe('relocateDragOriginForPremove', () => {
+    const premove = { from: { row: 6, col: 4 }, to: { row: 4, col: 4 } };
+
+    it('moves the drag origin when the dragged piece is the premoved piece', () => {
+        expect(relocateDragOriginForPremove({ row: 6, col: 4 }, premove)).toEqual({ row: 4, col: 4 });
+    });
+
+    it('keeps the drag origin when a different piece was premoved', () => {
+        expect(relocateDragOriginForPremove({ row: 7, col: 6 }, premove)).toEqual({ row: 7, col: 6 });
+    });
+
+    it('returns the origin unchanged when there is no drag or premove', () => {
+        expect(relocateDragOriginForPremove(null, premove)).toBeNull();
+        expect(relocateDragOriginForPremove({ row: 6, col: 4 }, null)).toEqual({ row: 6, col: 4 });
     });
 });

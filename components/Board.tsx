@@ -6,7 +6,7 @@ interface BoardProps {
     board: BoardState;
     selectedPiece: Position | null;
     validMoves: Position[];
-    onSquareClick: (row: number, col: number) => void;
+    onSquareClick: (row: number, col: number, from?: Position) => void;
     turn: Color;
     playerColor: Color | null; // For online mode orientation
     gameMode: GameMode;
@@ -251,7 +251,7 @@ const Board: React.FC<BoardProps> = ({
                 
                 // If it was a drag to a different square, trigger the move/selection
                 if (tr !== interactionRef.current?.row || tc !== interactionRef.current?.col) {
-                    onSquareClick(tr, tc);
+                    onSquareClick(tr, tc, touchDragging.from);
                     interactionRef.current = null;
                 } else {
                     // Released on the same square.

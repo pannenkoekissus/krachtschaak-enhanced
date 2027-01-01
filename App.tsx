@@ -15,7 +15,7 @@ import AnalysisManager from './components/AnalysisManager';
 import Tournament from './components/Tournament';
 import ConfirmationModal from './components/ConfirmationModal';
 import { BoardState, Color, GameStatus, PieceType, Position, GameState, PromotionData, Piece, GameMode, TimerSettings, PlayerInfo, SentChallenge, Move, ChatMessage, LobbyGame, IncomingChallenge, AutoSetting } from './types';
-import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, finalizeTurnState } from './utils/game';
+import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingInCheck, generateBoardKey, canCaptureKing, isAmbiguousMove, getNotation, applyMoveToBoard, sanitizeBoard, sanitizePiece, isInsufficientMaterial, fenToBoard, boardToKrachtschaakFen, resolveMove, createMoveRecord, getBoardBeforePromotion, isCastleMove, finalizeTurnState, relocateDragOriginForPremove } from './utils/game';
 import { getRatingCategory, RatingCategory, RATING_CATEGORIES } from './utils/ratings';
 import { getSharedFolders, getPublicFolders } from './utils/analysisFirebase';
 import { updatePairing, updatePlayerScore, recalculateTiebreaks } from './utils/tournamentFirebase';
@@ -108,6 +108,7 @@ const App: React.FC = () => {
     const [isForcePowerMode, setIsForcePowerMode] = useState(false);
     const [challengedPlayerInfo, setChallengedPlayerInfo] = useState<{ uid: string; displayName: string } | null>(null);
     const [draggedPiece, setDraggedPiece] = useState<Position | null>(null);
+    const dragOriginRef = useRef<Position | null>(null);
     const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
     const [isPwaInstalled, setIsPwaInstalled] = useState(false);
     const [overlayDismissed, setOverlayDismissed] = useState(false);
@@ -2838,7 +2839,10 @@ const App: React.FC = () => {
             if (piece && piece.color === myOnlineColor) {
                 const moves = getValidMoves(board, myPremove.from, enPassantTarget, true);
                 if (moves.some(m => m.row === myPremove.to.row && m.col === myPremove.to.col)) {
-                    setTimeout(() => movePiece(myPremove.from, myPremove.to, { isPremove: false, forcePower: myPremove.isForcePower }), 100);
+                    setTimeout(() => {
+                        dragOriginRef.current = relocateDragOriginForPremove(dragOriginRef.current, myPremove);
+                        movePiece(myPremove.from, myPremove.to, { isPremove: false, forcePower: myPremove.isForcePower });
+                    }, 100);
                 }
             }
         }
@@ -2864,7 +2868,7 @@ const App: React.FC = () => {
         setValidMoves(allMoves);
     }, [selectedPiece, board, turn, myOnlineColor, enPassantTarget, status, gameMode, localPromotionState, localAmbiguousEnPassantState]);
 
-    const handleSquareClick = useCallback((row: number, col: number) => {
+    const handleSquareClick = useCallback((row: number, col: number, dragFrom?: Position) => {
         if (reviewingHistoryIndex !== null) {
             return;
         }
@@ -2873,15 +2877,16 @@ const App: React.FC = () => {
 
         if ((status !== 'playing' && gameMode !== 'analysis') || localPromotionState || localAmbiguousEnPassantState) return;
 
+        const activeColor = gameMode === 'online_playing' && myOnlineColor ? myOnlineColor : turn;
+
         const selectPiece = (pos: Position | null) => {
             setSelectedPiece(pos);
             clearHighlightsAndArrows();
             if (!pos) {
                 setValidMoves([]);
             } else {
-                const color = gameMode === 'online_playing' && myOnlineColor ? myOnlineColor : turn;
                 const p = board[pos.row][pos.col];
-                if (p && p.color === color) {
+                if (p && p.color === activeColor) {
                     const moves = getValidMoves(board, pos, enPassantTarget, true, !isMyTurn);
                     setValidMoves(moves);
                 } else {
@@ -2890,12 +2895,27 @@ const App: React.FC = () => {
             }
         };
 
+        // Prefer the explicit drag origin when provided. Selection state may have
+        // been cleared while dragging if a premove executed in the meantime.
+        let source = dragFrom ?? selectedPiece;
+        if (source) {
+            const sourcePiece = board[source.row]?.[source.col];
+            if (!sourcePiece || sourcePiece.color !== activeColor) {
+                source = null;
+            }
+        }
+        const movesForSource = source
+            ? (dragFrom
+                ? getValidMoves(board, source, enPassantTarget, true, !isMyTurn)
+                : validMoves)
+            : [];
+
         // Premove Logic
         if (!isMyTurn && premovesEnabled) {
             const targetSquare = { row, col };
 
-            if (selectedPiece) {
-                if (selectedPiece.row === row && selectedPiece.col === col) {
+            if (source) {
+                if (source.row === row && source.col === col) {
                     selectPiece(null);
                     if (gameRef && myOnlineColor && premoves?.[myOnlineColor]) {
                         gameRef.child('premoves').child(myOnlineColor).remove(() => { });
@@ -2903,8 +2923,8 @@ const App: React.FC = () => {
                     return;
                 }
 
-                if (validMoves.some(move => move.row === targetSquare.row && move.col === targetSquare.col)) {
-                    movePiece(selectedPiece, targetSquare, { isPremove: true, forcePower: isForcePowerMode });
+                if (movesForSource.some(move => move.row === targetSquare.row && move.col === targetSquare.col)) {
+                    movePiece(source, targetSquare, { isPremove: true, forcePower: isForcePowerMode });
                     selectPiece(null);
                 } else {
                     const pieceOnTarget = board[row][col];
@@ -2929,13 +2949,13 @@ const App: React.FC = () => {
         // Normal move Logic
         if (isMyTurn) {
             const targetSquare = { row, col };
-            if (selectedPiece) {
-                if (selectedPiece.row === row && selectedPiece.col === col) {
+            if (source) {
+                if (source.row === row && source.col === col) {
                     selectPiece(null);
                     return;
                 }
-                if (validMoves.some(move => move.row === targetSquare.row && move.col === targetSquare.col)) {
-                    movePiece(selectedPiece, targetSquare);
+                if (movesForSource.some(move => move.row === targetSquare.row && move.col === targetSquare.col)) {
+                    movePiece(source, targetSquare);
                 } else {
                     const pieceOnTarget = board[row][col];
                     if (pieceOnTarget && pieceOnTarget.color === turn) {
@@ -3374,6 +3394,7 @@ const App: React.FC = () => {
 
     // Drag and Drop handlers
     const handleDragStart = (e: React.DragEvent, row: number, col: number) => {
+        dragOriginRef.current = null;
         if (reviewingHistoryIndex !== null) {
             e.preventDefault();
             return;
@@ -3396,6 +3417,7 @@ const App: React.FC = () => {
         }
 
         if (isMyTurn || premovesEnabled) {
+            dragOriginRef.current = { row, col };
             e.dataTransfer.setData('text/plain', JSON.stringify({ row, col }));
             e.dataTransfer.effectAllowed = 'move';
 
@@ -3409,20 +3431,29 @@ const App: React.FC = () => {
 
     const handleDrop = (e: React.DragEvent, row: number, col: number) => {
         e.preventDefault();
-        const fromDataString = e.dataTransfer.getData('text/plain');
+        let fromPos: Position | null = dragOriginRef.current;
 
-        if (fromDataString) {
-            try {
-                const fromPos: Position = JSON.parse(fromDataString);
-                handleSquareClick(row, col);
-            } catch (error) {
-                console.error("Failed to parse drag-and-drop data:", error);
+        if (!fromPos) {
+            const fromDataString = e.dataTransfer.getData('text/plain');
+            if (fromDataString) {
+                try {
+                    fromPos = JSON.parse(fromDataString);
+                } catch (error) {
+                    console.error("Failed to parse drag-and-drop data:", error);
+                }
             }
+        }
+
+        dragOriginRef.current = null;
+
+        if (fromPos) {
+            handleSquareClick(row, col, fromPos);
         }
     };
 
     const handleDragEnd = (e: React.DragEvent) => {
         e.preventDefault();
+        dragOriginRef.current = null;
         setDraggedPiece(null);
         // Don't clear selected piece immediately to allow premove logic to see it
     };

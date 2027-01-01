@@ -1550,6 +1550,20 @@ export const fenToBoard = (fen: string): Partial<any> | null => {
     return { board, turn, enPassantTarget: ep, halfmoveClock: halfmove, status: 'playing' as any };
 };
 
+// When a premove executes while the player is dragging a piece, the dragged
+// piece may have been the one that moved. Update the drag origin so the drop
+// still applies to the piece where it now stands.
+export const relocateDragOriginForPremove = (
+    dragOrigin: Position | null,
+    premove: { from: Position; to: Position } | null
+): Position | null => {
+    if (!dragOrigin || !premove) return dragOrigin;
+    if (dragOrigin.row === premove.from.row && dragOrigin.col === premove.from.col) {
+        return { row: premove.to.row, col: premove.to.col };
+    }
+    return dragOrigin;
+};
+
 export const generatePGN = (moveHistory: Move[], result: string = "*", initialFen?: string): string => {
     let pgn = "";
     const defaultFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
