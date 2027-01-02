@@ -7,3 +7,4 @@
 - Add tests for new features, bug fixes and big structural changes
 - If a commit does not change behavior, include "(no app)" at the end of the commit message 
 - If a commit is large, write an extended description
+- database.json is an old sample database
