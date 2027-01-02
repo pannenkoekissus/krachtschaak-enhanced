@@ -19,6 +19,8 @@ import { createInitialBoard, getValidMoves, isPowerMove, hasLegalMoves, isKingIn
 import { getRatingCategory, RatingCategory, RATING_CATEGORIES } from './utils/ratings';
 import { getSharedFolders, getPublicFolders } from './utils/analysisFirebase';
 import { updatePairing, updatePlayerScore, recalculateTiebreaks } from './utils/tournamentFirebase';
+import { getArenaScoreDelta } from './utils/arena';
+import { runArenaCycle } from './utils/arenaRunner';
 import { isFirebaseConfigured, auth, db } from './firebaseConfig';
 import SettingsModal from './components/SettingsModal';
 import useOnlineStatus from './utils/useOnlineStatus';
@@ -1614,18 +1616,14 @@ const App: React.FC = () => {
                             const playersSnap = await playersRef.once('value');
                             const players = playersSnap.val();
                             if (players) {
+                                const isArena = tData.pairingMode === 'arena';
+                                const delta = getArenaScoreDelta(tournamentResult, isArena);
                                 const scoreUpdates: any = {};
-                                if (tournamentResult === '1-0') {
-                                    if (players[pairing.white]) scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.white}/score`] = (players[pairing.white].score || 0) + 1;
-                                } else if (tournamentResult === '0-1') {
-                                    if (pairing.black !== 'BYE' && players[pairing.black]) {
-                                        scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.black}/score`] = (players[pairing.black].score || 0) + 1;
-                                    }
-                                } else {
-                                    if (players[pairing.white]) scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.white}/score`] = (players[pairing.white].score || 0) + 0.5;
-                                    if (pairing.black !== 'BYE' && players[pairing.black]) {
-                                        scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.black}/score`] = (players[pairing.black].score || 0) + 0.5;
-                                    }
+                                if (delta.white > 0 && players[pairing.white]) {
+                                    scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.white}/score`] = (players[pairing.white].score || 0) + delta.white;
+                                }
+                                if (delta.black > 0 && pairing.black !== 'BYE' && players[pairing.black]) {
+                                    scoreUpdates[`tournaments/${finalState.tournamentId}/players/${pairing.black}/score`] = (players[pairing.black].score || 0) + delta.black;
                                 }
                                 if (Object.keys(scoreUpdates).length > 0) {
                                     await db.ref().update(scoreUpdates);
@@ -1925,6 +1923,63 @@ const App: React.FC = () => {
         }
         return initialGameState;
     }, [loadGameState, resetTransientGameUiState]);
+
+    // Keep the latest resetGame available to background effects without
+    // re-subscribing them on every render.
+    const resetGameRef = useRef(resetGame);
+    useEffect(() => {
+        resetGameRef.current = resetGame;
+    }, [resetGame]);
+
+    // Arena host runner: continuously pair available players and start their
+    // games while the current user hosts an active arena tournament.
+    useEffect(() => {
+        if (!currentUser || !isFirebaseConfigured || !db) return;
+
+        const activeArenaIds = new Set<string>();
+        let cycleBusy = false;
+
+        const tournamentsRef = db.ref('tournaments').orderByChild('status').equalTo('in_progress');
+        const onValue = (snap: any) => {
+            activeArenaIds.clear();
+            snap.forEach((child: any) => {
+                const t = child.val();
+                if (t && t.pairingMode === 'arena' && t.hostUid === currentUser.uid) {
+                    activeArenaIds.add(child.key);
+                }
+            });
+        };
+        tournamentsRef.on('value', onValue);
+
+        const runCycles = async () => {
+            if (cycleBusy || activeArenaIds.size === 0) return;
+            cycleBusy = true;
+            try {
+                for (const tournamentId of Array.from(activeArenaIds)) {
+                    try {
+                        await runArenaCycle(
+                            tournamentId,
+                            (mode, settings, dontLoad, isRated) =>
+                                resetGameRef.current(mode, settings, dontLoad, isRated)
+                        );
+                    } catch (error) {
+                        console.error('Arena cycle failed for tournament', tournamentId, error);
+                    }
+                }
+            } finally {
+                cycleBusy = false;
+            }
+        };
+
+        const intervalId = window.setInterval(runCycles, 2500);
+        runCycles();
+
+        return () => {
+            window.clearInterval(intervalId);
+            tournamentsRef.off('value', onValue);
+            activeArenaIds.clear();
+        };
+    }, [currentUser, isFirebaseConfigured]);
 
     //spectate functie
     const handleOnlineSpectate = useCallback((id: string) => {

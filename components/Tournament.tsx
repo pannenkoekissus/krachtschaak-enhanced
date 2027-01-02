@@ -2,18 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { db, auth } from '../firebaseConfig';
 import {
     TournamentData, TournamentPlayer, TournamentPairing, TournamentRound,
-    TimerSettings, PairingMode, Color, GameState, PlayerInfo, PairingResult
+    TimerSettings, PairingMode, Color, GameState, PairingResult
 } from '../types';
 import {
     createTournament, joinTournament, removePlayer,
-    startTournament, endTournament, deleteTournament, setPairings, updatePairing, deletePairing, clearAllPairings,
+    startTournament, startArenaTournament, endTournament, deleteTournament, setPairings, updatePairing, deletePairing, clearAllPairings,
     updatePlayerScore, advanceRound, getTournament,
     listActiveTournaments, listTournamentHistory, generateSwissPairings, recalculateTiebreaks,
     toggleHostParticipation, listPublicTournamentHistory, updateTournamentDetails, unwithdrawPlayer
 } from '../utils/tournamentFirebase';
-import { createInitialBoard, fenToBoard } from '../utils/game';
+import {
+    formatArenaCountdown, formatArenaTimeLimit, getAllPairings, getArenaScoreDelta,
+} from '../utils/arena';
+import { startTournamentGame } from '../utils/tournamentGame';
+import { fenToBoard } from '../utils/game';
 import Board from './Board';
-import { getRatingCategory } from '../utils/ratings';
 
 interface TournamentProps {
     userId: string;
@@ -48,6 +51,9 @@ const Tournament: React.FC<TournamentProps> = ({
     const [createName, setCreateName] = useState('');
     const [createPairingMode, setCreatePairingMode] = useState<PairingMode>('swiss');
     const [createRounds, setCreateRounds] = useState('3');
+    const [createArenaLimitType, setCreateArenaLimitType] = useState<'duration' | 'games'>('duration');
+    const [createArenaDurationMinutes, setCreateArenaDurationMinutes] = useState('20');
+    const [createArenaMaxGames, setCreateArenaMaxGames] = useState('5');
     const [createBaseMinutes, setCreateBaseMinutes] = useState('10');
     const [createIncrement, setCreateIncrement] = useState('0');
     const [createDaysPerMove, setCreateDaysPerMove] = useState('1');
@@ -65,6 +71,9 @@ const Tournament: React.FC<TournamentProps> = ({
 
     // Join
     const [joinCode, setJoinCode] = useState('');
+
+    // Arena countdown tick
+    const [arenaNow, setArenaNow] = useState<number>(() => Date.now());
 
     // Active tournament
     const [activeTournament, setActiveTournament] = useState<TournamentData | null>(null);
@@ -171,6 +180,15 @@ const Tournament: React.FC<TournamentProps> = ({
     const players = Object.values(activeTournament?.players || {}) as TournamentPlayer[];
     const myPlayer = players.find(p => p.playerId === myPlayerId);
     const isActivePlayer = !!myPlayer && !myPlayer.withdrawn;
+    const isArenaTournament = activeTournament?.pairingMode === 'arena';
+
+    // Tick the arena countdown once per second while a timed arena is running.
+    useEffect(() => {
+        if (!isArenaTournament || activeTournament?.status !== 'in_progress' || !activeTournament.arenaEndsAt) return;
+        setArenaNow(Date.now());
+        const interval = window.setInterval(() => setArenaNow(Date.now()), 1000);
+        return () => window.clearInterval(interval);
+    }, [isArenaTournament, activeTournament?.status, activeTournament?.arenaEndsAt, activeTournament?.id]);
 
     // AUTO-WARP LOGIC: Listen for new pairings involving me
     useEffect(() => {
@@ -216,7 +234,26 @@ const Tournament: React.FC<TournamentProps> = ({
             const settings: TimerSettings = createTimeControlType === 'realtime'
                 ? (baseTime > 0 ? { initialTime: baseTime, increment: inc } : null)
                 : { daysPerMove: days };
-            const rounds = parseInt(createRounds) || 3;
+            const rounds = createPairingMode === 'arena' ? 0 : (parseInt(createRounds) || 3);
+
+            let arenaConfig: { durationMinutes?: number; maxGames?: number } | undefined;
+            if (createPairingMode === 'arena') {
+                if (createArenaLimitType === 'duration') {
+                    const durationMinutes = parseInt(createArenaDurationMinutes);
+                    if (!durationMinutes || durationMinutes < 1) {
+                        setError('Enter a valid arena duration (at least 1 minute)');
+                        return;
+                    }
+                    arenaConfig = { durationMinutes };
+                } else {
+                    const maxGames = parseInt(createArenaMaxGames);
+                    if (!maxGames || maxGames < 1) {
+                        setError('Enter a valid number of games (at least 1)');
+                        return;
+                    }
+                    arenaConfig = { maxGames };
+                }
+            }
 
             let expectedStartStr = undefined;
             if (createExpectedStartDate) {
@@ -229,7 +266,7 @@ const Tournament: React.FC<TournamentProps> = ({
                 showPowerPieces: createShowPowerPieces,
                 showPowerRings: createShowPowerRings,
                 showOriginalType: createShowOriginalType
-            }, createIsPrivate, createIsRated, flagsArray, expectedStartStr || null, createTimezone, createKFen.trim() || undefined);
+            }, createIsPrivate, createIsRated, flagsArray, expectedStartStr || null, createTimezone, createKFen.trim() || undefined, arenaConfig);
             onTournamentJoined(id);
             subscribeToTournament(id);
             setView('lobby');
@@ -275,7 +312,11 @@ const Tournament: React.FC<TournamentProps> = ({
     // Host: start the tournament
     const handleStartTournament = async () => {
         if (!activeTournament) return;
-        if (players.length < 2) { setError('Need at least 2 players'); return; }
+        if (players.filter(p => !p.withdrawn).length < 2) { setError('Need at least 2 players'); return; }
+        if (activeTournament.pairingMode === 'arena') {
+            await startArenaTournament(activeTournament.id);
+            return;
+        }
         await startTournament(activeTournament.id);
         // If swiss, auto-generate round 1 pairings
         if (activeTournament.pairingMode === 'swiss') {
@@ -378,99 +419,14 @@ const Tournament: React.FC<TournamentProps> = ({
     // Host: start a specific game
     const handleStartGame = async (pairing: TournamentPairing) => {
         if (!activeTournament || pairing.status !== 'pending') return;
-
-        const whitePlayer = activeTournament.players[pairing.white];
-        const blackPlayer = activeTournament.players[pairing.black];
-        if (!whitePlayer || !blackPlayer) return;
-
-        // Use a transaction on the pairing to ensure only one client actually starts the game
-        await db.ref(`tournaments/${activeTournament.id}/rounds/${currentRound}/pairings/${pairing.id}`).transaction((currentPairing: TournamentPairing | null) => {
-            if (!currentPairing || currentPairing.status !== 'pending') return; // Already started or invalid
-            return { ...currentPairing, status: 'starting' }; // Intermediate state
-        }, async (error, committed, snapshot) => {
-            if (error || !committed) return;
-
-            // Now we are the one responsible for starting the game
-            const newGameRef = db.ref('games').push();
-            const gameId = newGameRef.key;
-            if (!gameId) return;
-
-            // Fetch actual ratings for both players
-            let whiteRatings = {};
-            let blackRatings = {};
-            try {
-                const whiteSnap = await db.ref(`userRatings/${whitePlayer.uid}/ratings`).once('value');
-                const blackSnap = await db.ref(`userRatings/${blackPlayer.uid}/ratings`).once('value');
-                if (whiteSnap.exists()) whiteRatings = whiteSnap.val();
-                if (blackSnap.exists()) blackRatings = blackSnap.val();
-            } catch (e) {
-                console.error("Error fetching ratings for tournament game:", e);
-            }
-
-            const category = getRatingCategory(activeTournament.timerSettings);
-            const initialState = getInitialGameState('online_playing', activeTournament.timerSettings, true, false);
-
-            const whiteInfo: PlayerInfo = {
-                uid: whitePlayer.uid, displayName: whitePlayer.nickname,
-                disconnectTimestamp: null, ratings: whiteRatings as any
-            };
-            const blackInfo: PlayerInfo = {
-                uid: blackPlayer.uid, displayName: blackPlayer.nickname,
-                disconnectTimestamp: null, ratings: blackRatings as any
-            };
-
-            initialState.players[whitePlayer.uid] = whiteInfo;
-            initialState.players[blackPlayer.uid] = blackInfo;
-            initialState.playerColors = { white: whitePlayer.uid, black: blackPlayer.uid };
-            initialState.status = 'playing';
-            initialState.isRated = activeTournament.isRated ?? false;
-
-            initialState.showPowerPieces = activeTournament.showPowerPieces ?? true;
-            initialState.showPowerRings = activeTournament.showPowerRings ?? true;
-            initialState.showOriginalType = activeTournament.showOriginalType ?? true;
-
-            initialState.ratingCategory = category;
-            initialState.initialRatings = {
-                white: (whiteRatings as any)[category] ?? 1200,
-                black: (blackRatings as any)[category] ?? 1200
-            };
-
-            if (activeTournament.timerSettings && 'initialTime' in activeTournament.timerSettings) {
-                initialState.turnStartTime = window.firebase.database.ServerValue.TIMESTAMP as any;
-            } else if (activeTournament.timerSettings && 'daysPerMove' in activeTournament.timerSettings) {
-                initialState.moveDeadline = Date.now() + activeTournament.timerSettings.daysPerMove * 24 * 60 * 60 * 1000;
-            }
-
-            initialState.tournamentId = activeTournament.id;
-            initialState.tournamentRound = currentRound;
-            initialState.tournamentPairingId = pairing.id;
-
-            if (activeTournament.kFen) {
-                const kRes = fenToBoard(activeTournament.kFen);
-                if (kRes && kRes.board) {
-                    initialState.board = kRes.board;
-                    initialState.turn = kRes.turn || Color.White;
-                    initialState.kFen = activeTournament.kFen;
-                    initialState.isRated = false; // Force non-rated if custom K-FEN
-                }
-            }
-
-            await newGameRef.set(initialState);
-            await db.ref(`userGames/${whitePlayer.uid}/${gameId}`).set(true);
-            await db.ref(`userGames/${blackPlayer.uid}/${gameId}`).set(true);
-
-            // Update pairing status to playing
-            await updatePairing(activeTournament.id, currentRound, pairing.id, {
-                gameId,
-                status: 'playing'
+        try {
+            await startTournamentGame(activeTournament, currentRound, pairing, getInitialGameState, {
+                localUid: userId,
+                onGameStart,
             });
-
-            if (whitePlayer.uid === userId) {
-                onGameStart(gameId, Color.White);
-            } else if (blackPlayer.uid === userId) {
-                onGameStart(gameId, Color.Black);
-            }
-        });
+        } catch (err: any) {
+            setError(err?.message || 'Failed to start game');
+        }
     };
 
     // Host: start all pending games
@@ -497,17 +453,13 @@ const Tournament: React.FC<TournamentProps> = ({
         if (!tData) return;
 
         const updates: any = {};
-        if (result === '1-0') {
-            updates[`tournaments/${activeTournament.id}/players/${pairing.white}/score`] = (tData.players[pairing.white]?.score || 0) + 1;
-        } else if (result === '0-1') {
-            if (pairing.black !== 'BYE') {
-                updates[`tournaments/${activeTournament.id}/players/${pairing.black}/score`] = (tData.players[pairing.black]?.score || 0) + 1;
-            }
-        } else {
-            updates[`tournaments/${activeTournament.id}/players/${pairing.white}/score`] = (tData.players[pairing.white]?.score || 0) + 0.5;
-            if (pairing.black !== 'BYE') {
-                updates[`tournaments/${activeTournament.id}/players/${pairing.black}/score`] = (tData.players[pairing.black]?.score || 0) + 0.5;
-            }
+        const isArena = activeTournament.pairingMode === 'arena';
+        const delta = getArenaScoreDelta(result, isArena);
+        if (delta.white > 0 && tData.players[pairing.white]) {
+            updates[`tournaments/${activeTournament.id}/players/${pairing.white}/score`] = (tData.players[pairing.white]?.score || 0) + delta.white;
+        }
+        if (delta.black > 0 && pairing.black !== 'BYE' && tData.players[pairing.black]) {
+            updates[`tournaments/${activeTournament.id}/players/${pairing.black}/score`] = (tData.players[pairing.black]?.score || 0) + delta.black;
         }
         if (Object.keys(updates).length > 0) {
             await db.ref().update(updates);
@@ -537,6 +489,17 @@ const Tournament: React.FC<TournamentProps> = ({
         }
     };
 
+    // Host: end an arena tournament early
+    const handleEndArena = async () => {
+        if (!activeTournament || !isHost) return;
+        if (!window.confirm('End this arena tournament now?')) return;
+        try {
+            await endTournament(activeTournament.id);
+        } catch (err: any) {
+            setError(err.message);
+        }
+    };
+
     // Award wins to opponents for any pending pairings involving a withdrawing/removed player
     const awardForfeitWins = async (playerId: string) => {
         if (!activeTournament) return;
@@ -546,7 +509,9 @@ const Tournament: React.FC<TournamentProps> = ({
             const pairings = roundData.pairings || {};
             for (const [pairingId, pairing] of Object.entries(pairings)) {
                 const p = pairing as TournamentPairing;
-                if (p.status !== 'pending') continue;
+                const isArena = activeTournament.pairingMode === 'arena';
+                const canForfeit = p.status === 'pending' || (isArena && p.status === 'starting'); // transient arena state
+                if (!canForfeit) continue;
                 if (p.white === playerId || p.black === playerId) {
                     const result: '1-0' | '0-1' = p.white === playerId ? '0-1' : '1-0';
                     const winnerId = p.white === playerId ? p.black : p.white;
@@ -555,7 +520,11 @@ const Tournament: React.FC<TournamentProps> = ({
                             result,
                             status: 'finished'
                         });
-                        await updatePlayerScore(activeTournament.id, winnerId, 1);
+                        const delta = getArenaScoreDelta(result, isArena);
+                        const winnerPoints = winnerId === p.white ? delta.white : delta.black;
+                        if (winnerPoints > 0) {
+                            await updatePlayerScore(activeTournament.id, winnerId, winnerPoints);
+                        }
                         await recalculateTiebreaks(activeTournament.id);
                     }
                 }
@@ -731,6 +700,17 @@ const Tournament: React.FC<TournamentProps> = ({
     const allPairingsFinished = currentPairings.length > 0 && currentPairings.every(p => p.status === 'finished');
     const isLastRound = currentRound >= (activeTournament?.totalRounds || 0);
 
+    const allPairings = activeTournament ? getAllPairings(activeTournament.rounds) : [];
+    const arenaPairings = [...allPairings].sort((a, b) => {
+        const aActive = a.status !== 'finished' ? 1 : 0;
+        const bActive = b.status !== 'finished' ? 1 : 0;
+        if (aActive !== bActive) return bActive - aActive;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    const displayedPairings = isArenaTournament
+        ? arenaPairings
+        : (activeTournament?.status === 'finished' ? allPairings : currentPairings);
+
     // Sort players for standings
     const sortedPlayers = [...players].sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
@@ -795,7 +775,9 @@ const Tournament: React.FC<TournamentProps> = ({
                                                         )}
                                                     </h3>
                                                     <div className="text-xs text-gray-400">
-                                                        Round {t.currentRound} of {t.totalRounds} • {timeLabel}
+                                                        {t.pairingMode === 'arena'
+                                                            ? `Arena • ${formatArenaTimeLimit(t)}`
+                                                            : `Round ${t.currentRound} of ${t.totalRounds}`} • {timeLabel}
                                                     </div>
                                                 </div>
                                                 <div className="flex flex-col items-end gap-1">
@@ -959,9 +941,11 @@ const Tournament: React.FC<TournamentProps> = ({
                                                         Host: {t.hostName} • {Object.keys(t.players || {}).length} players
                                                     </div>
                                                     <div className="text-sm text-gray-400 mt-0.5">
-                                                        ⏱ {timeLabel} • {t.totalRounds} round{t.totalRounds !== 1 ? 's' : ''}
+                                                        ⏱ {timeLabel} • {t.pairingMode === 'arena'
+                                                            ? formatArenaTimeLimit(t)
+                                                            : `${t.totalRounds} round${t.totalRounds !== 1 ? 's' : ''}`}
                                                         <div className="mt-1 flex gap-2 flex-wrap items-center">
-                                                            <span className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${t.pairingMode === 'swiss' ? 'bg-blue-900/50 text-blue-400' : 'bg-purple-900/50 text-purple-400'}`}>
+                                                            <span className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${t.pairingMode === 'swiss' ? 'bg-blue-900/50 text-blue-400' : t.pairingMode === 'arena' ? 'bg-emerald-900/50 text-emerald-400' : 'bg-purple-900/50 text-purple-400'}`}>
                                                                 {t.pairingMode}
                                                             </span>
                                                             {t.isPrivate && <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-900/50 text-amber-500">Private</span>}
@@ -1054,7 +1038,13 @@ const Tournament: React.FC<TournamentProps> = ({
                                     onClick={() => setCreatePairingMode('swiss')}
                                     className={`flex-1 py-2 rounded-lg font-bold text-sm transition-all ${createPairingMode === 'swiss' ? 'bg-yellow-600 text-white' : 'bg-gray-700 text-gray-400 hover:bg-gray-600'}`}
                                 >
-                                    Swiss System
+                                    Swiss
+                                </button>
+                                <button
+                                    onClick={() => setCreatePairingMode('arena')}
+                                    className={`flex-1 py-2 rounded-lg font-bold text-sm transition-all ${createPairingMode === 'arena' ? 'bg-yellow-600 text-white' : 'bg-gray-700 text-gray-400 hover:bg-gray-600'}`}
+                                >
+                                    Arena
                                 </button>
                                 <button
                                     onClick={() => setCreatePairingMode('manual')}
@@ -1063,19 +1053,73 @@ const Tournament: React.FC<TournamentProps> = ({
                                     Manual
                                 </button>
                             </div>
+                            {createPairingMode === 'arena' && (
+                                <p className="text-xs text-gray-500 mt-1">
+                                    Arena: players are paired continuously as soon as they are free. Wins are worth 2 points, draws 1.
+                                </p>
+                            )}
                         </div>
 
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-300 mb-1">Number of Rounds</label>
-                            <input
-                                type="number"
-                                value={createRounds}
-                                onChange={e => setCreateRounds(e.target.value)}
-                                min="1"
-                                max="20"
-                                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-center"
-                            />
-                        </div>
+                        {createPairingMode === 'arena' ? (
+                            <div>
+                                <label className="block text-sm font-semibold text-gray-300 mb-1">Arena Format</label>
+                                <div className="flex gap-2 mb-2">
+                                    <button
+                                        onClick={() => setCreateArenaLimitType('duration')}
+                                        className={`flex-1 py-1 rounded-md font-bold text-xs transition-all ${createArenaLimitType === 'duration' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-400 hover:bg-gray-600'}`}
+                                    >
+                                        Timed
+                                    </button>
+                                    <button
+                                        onClick={() => setCreateArenaLimitType('games')}
+                                        className={`flex-1 py-1 rounded-md font-bold text-xs transition-all ${createArenaLimitType === 'games' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-400 hover:bg-gray-600'}`}
+                                    >
+                                        First to N games
+                                    </button>
+                                </div>
+                                {createArenaLimitType === 'duration' ? (
+                                    <div>
+                                        <label className="block text-xs text-gray-400 mb-1">Duration (minutes)</label>
+                                        <input
+                                            type="number"
+                                            value={createArenaDurationMinutes}
+                                            onChange={e => setCreateArenaDurationMinutes(e.target.value)}
+                                            min="1"
+                                            className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-center"
+                                        />
+                                        <p className="text-xs text-gray-500 mt-1">
+                                            The arena accepts new pairings until the timer reaches zero.
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label className="block text-xs text-gray-400 mb-1">Games to finish</label>
+                                        <input
+                                            type="number"
+                                            value={createArenaMaxGames}
+                                            onChange={e => setCreateArenaMaxGames(e.target.value)}
+                                            min="1"
+                                            className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-center"
+                                        />
+                                        <p className="text-xs text-gray-500 mt-1">
+                                            The arena ends as soon as any player completes this many games.
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <div>
+                                <label className="block text-sm font-semibold text-gray-300 mb-1">Number of Rounds</label>
+                                <input
+                                    type="number"
+                                    value={createRounds}
+                                    onChange={e => setCreateRounds(e.target.value)}
+                                    min="1"
+                                    max="20"
+                                    className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-center"
+                                />
+                            </div>
+                        )}
 
                         <div>
                             <label className="block text-sm font-semibold text-gray-300 mb-1">Time Control</label>
@@ -1389,7 +1433,8 @@ const Tournament: React.FC<TournamentProps> = ({
                                         🔒 Private
                                     </span>
                                 )}
-                                {' • '}{activeTournament.pairingMode === 'swiss' ? 'Swiss' : 'Manual'}
+                                {' • '}{activeTournament.pairingMode === 'swiss' ? 'Swiss' : activeTournament.pairingMode === 'arena' ? 'Arena' : 'Manual'}
+                                {isArenaTournament && <> {' • '}{formatArenaTimeLimit(activeTournament)}</>}
                                 {' • '}{activeTournament.timerSettings ? `${(activeTournament.timerSettings as any).initialTime / 60}+${(activeTournament.timerSettings as any).increment}` : 'Unlimited'}
                             </div>
                             {activeTournament.expectedStartDate && (
@@ -1504,7 +1549,17 @@ const Tournament: React.FC<TournamentProps> = ({
                             <span className="font-bold capitalize">{activeTournament.status.replace('_', ' ')}</span>
                         </div>
                         {activeTournament.status === 'in_progress' && (
-                            <span className="text-sm text-gray-400">Round {currentRound} / {activeTournament.totalRounds}</span>
+                            isArenaTournament ? (
+                                <span className="text-sm text-gray-400">
+                                    {activeTournament.arenaEndsAt
+                                        ? `⏳ ${formatArenaCountdown(activeTournament.arenaEndsAt - arenaNow)} remaining`
+                                        : activeTournament.arenaMaxGames
+                                            ? `🏁 First to ${activeTournament.arenaMaxGames} game${activeTournament.arenaMaxGames === 1 ? '' : 's'}`
+                                            : 'Arena in progress'}
+                                </span>
+                            ) : (
+                                <span className="text-sm text-gray-400">Round {currentRound} / {activeTournament.totalRounds}</span>
+                            )
                         )}
                     </div>
 
@@ -1621,22 +1676,20 @@ const Tournament: React.FC<TournamentProps> = ({
                             {(activeTournament.status === 'in_progress' || activeTournament.status === 'finished') && (
                                 <div className="p-4 bg-gray-800 rounded-xl border border-gray-700">
                                     <h2 className="text-lg font-bold mb-3">
-                                        {activeTournament.status === 'finished' ? 'All Pairings' : `Round ${currentRound} Pairings`}
+                                        {isArenaTournament
+                                            ? 'Arena Games'
+                                            : activeTournament.status === 'finished' ? 'All Pairings' : `Round ${currentRound} Pairings`}
                                     </h2>
 
-                                    {currentPairings.length === 0 ? (
+                                    {displayedPairings.length === 0 ? (
                                         <div className="text-center text-gray-500 py-4">
-                                            {isHost ? 'No pairings yet. Generate or add pairings below.' : 'Waiting for pairings...'}
+                                            {isArenaTournament
+                                                ? (isHost ? 'Waiting for available players to pair...' : 'Waiting for pairings...')
+                                                : (isHost ? 'No pairings yet. Generate or add pairings below.' : 'Waiting for pairings...')}
                                         </div>
                                     ) : (
                                         <div className="space-y-2">
-                                            {/* If finished, we might want to show all pairings from all rounds. 
-                                                But for now, keeping currentRound pairings is fine if we show them in standings too. 
-                                                Actually, let's show ALL pairings if finished. */}
-                                            {(activeTournament.status === 'finished' ?
-                                                Object.values(activeTournament.rounds || {}).flatMap(r => Object.values((r as any).pairings || {})) :
-                                                currentPairings
-                                            ).map((pairing: any) => (
+                                            {displayedPairings.map((pairing: TournamentPairing) => (
                                                 <div key={pairing.id} className="p-3 bg-gray-700 rounded-lg">
                                                     <div className="flex items-center justify-between">
                                                         <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -1674,13 +1727,16 @@ const Tournament: React.FC<TournamentProps> = ({
                                                                     Spectate
                                                                 </button>
                                                             )}
-                                                            {pairing.status === 'pending' && pairing.black !== 'BYE' && isHost && (
+                                                            {pairing.status === 'pending' && pairing.black !== 'BYE' && isHost && !isArenaTournament && (
                                                                 <button
                                                                     onClick={() => handleStartGame(pairing)}
                                                                     className="text-xs px-3 py-1 bg-green-600 hover:bg-green-500 rounded font-bold transition-colors"
                                                                 >
                                                                     Start
                                                                 </button>
+                                                            )}
+                                                            {(pairing.status === 'pending' || pairing.status === 'starting') && isArenaTournament && (
+                                                                <span className="text-xs text-gray-300 italic">Starting...</span>
                                                             )}
                                                             {pairing.status === 'playing' && isHost && (
                                                                 <div className="flex gap-1">
@@ -1701,7 +1757,7 @@ const Tournament: React.FC<TournamentProps> = ({
                                                                     Play
                                                                 </button>
                                                             )}
-                                                            {isHost && activeTournament.status !== 'finished' && (
+                                                            {isHost && activeTournament.status !== 'finished' && !isArenaTournament && (
                                                                 <button
                                                                     onClick={() => handleDeletePairing(pairing)}
                                                                     className="text-xs p-1 bg-red-900/30 hover:bg-red-600/50 text-red-400 rounded transition-colors ml-1"
@@ -1720,7 +1776,7 @@ const Tournament: React.FC<TournamentProps> = ({
                                     {/* Host controls */}
                                     {isHost && (
                                         <div className="mt-4 space-y-3 border-t border-gray-600 pt-4">
-                                            {currentPairings.length > 0 && activeTournament.status !== 'finished' && (
+                                            {!isArenaTournament && currentPairings.length > 0 && activeTournament.status !== 'finished' && (
                                                 <button
                                                     onClick={handleClearAllPairings}
                                                     className="w-full py-2 bg-red-900/50 hover:bg-red-800/50 text-red-200 border border-red-700/50 rounded-lg font-bold transition-colors text-sm mb-2"
@@ -1738,13 +1794,27 @@ const Tournament: React.FC<TournamentProps> = ({
                                                 </button>
                                             )}
 
-                                            {currentPairings.length > 0 && currentPairings.some(p => p.status === 'pending' && p.black !== 'BYE') && (
+                                            {!isArenaTournament && currentPairings.length > 0 && currentPairings.some(p => p.status === 'pending' && p.black !== 'BYE') && (
                                                 <button
                                                     onClick={handleStartAllGames}
                                                     className="w-full py-2 bg-green-600 hover:bg-green-500 rounded-lg font-bold transition-colors"
                                                 >
                                                     ▶ Start All Games
                                                 </button>
+                                            )}
+
+                                            {isArenaTournament && activeTournament.status === 'in_progress' && (
+                                                <div className="space-y-2">
+                                                    <div className="text-xs text-gray-400">
+                                                        Players are paired automatically as soon as they are free.
+                                                    </div>
+                                                    <button
+                                                        onClick={handleEndArena}
+                                                        className="w-full py-2 bg-red-900/50 hover:bg-red-800/50 text-red-200 border border-red-700/50 rounded-lg font-bold transition-colors text-sm"
+                                                    >
+                                                        🏁 End Arena
+                                                    </button>
+                                                </div>
                                             )}
 
                                             {/* Manual pairing */}
@@ -1781,7 +1851,7 @@ const Tournament: React.FC<TournamentProps> = ({
                                                 </div>
                                             )}
 
-                                            {allPairingsFinished && (
+                                            {!isArenaTournament && allPairingsFinished && (
                                                 <button
                                                     onClick={handleNextRound}
                                                     className={`w-full py-3 rounded-xl text-lg font-bold transition-all ${isLastRound
@@ -1811,7 +1881,7 @@ const Tournament: React.FC<TournamentProps> = ({
                             )}
 
                             {/* Previous rounds - collapsible */}
-                            {Object.keys(activeTournament.rounds || {}).length > 0 && (
+                            {!isArenaTournament && Object.keys(activeTournament.rounds || {}).length > 0 && (
                                 <details className="bg-gray-800 rounded-xl border border-gray-700">
                                     <summary className="p-4 cursor-pointer font-bold text-gray-300 hover:text-white transition-colors">
                                         📜 All Rounds ({Object.keys(activeTournament.rounds).length})

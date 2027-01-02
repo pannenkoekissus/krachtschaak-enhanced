@@ -217,9 +217,9 @@ export interface LobbyGame {
 // Tournament types
 
 export type TournamentStatus = 'lobby' | 'in_progress' | 'finished';
-export type PairingMode = 'manual' | 'swiss';
+export type PairingMode = 'manual' | 'swiss' | 'arena';
 export type PairingResult = '1-0' | '0-1' | '0.5-0.5' | null;
-export type PairingStatus = 'pending' | 'playing' | 'finished';
+export type PairingStatus = 'pending' | 'starting' | 'playing' | 'finished';
 
 export interface TournamentPlayer {
   playerId: string;          // unique id within the tournament
@@ -239,6 +239,7 @@ export interface TournamentPairing {
   gameId: string | null;   // link to /games/{gameId} when started
   result: PairingResult;
   status: PairingStatus;
+  createdAt?: number;
 }
 
 export interface TournamentRound {
@@ -267,6 +268,12 @@ export interface TournamentData {
   flags?: string[];
   expectedStartDate?: string;
   timezone?: string;
+  // Arena format settings
+  arenaDurationMinutes?: number; // arena ends after this many minutes from startedAt
+  arenaMaxGames?: number;        // arena ends when a player finishes this many games
+  startedAt?: number;            // timestamp when the tournament was started
+  arenaEndsAt?: number;          // timestamp when a timed arena ends
+  arenaLock?: { token: string; expiresAt: number }; // prevents concurrent arena pairing cycles
   // uid → playerId lookup; maintained by join/leave; used by DB rules for forfeit validation
   playerUidIndex?: Record<string, string>;
 }

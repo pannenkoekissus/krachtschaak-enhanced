@@ -3,6 +3,7 @@ import {
     TournamentData, TournamentPlayer, TournamentPairing, TournamentRound,
     TimerSettings, PairingMode, PairingResult
 } from '../types';
+import { getArenaScoreDelta } from './arena';
 
 // Generate a short readable ID
 export const generateTournamentId = (): string => {
@@ -27,7 +28,8 @@ export const createTournament = async (
     flags?: string[],
     expectedStartDate?: string,
     timezone?: string,
-    kFen?: string
+    kFen?: string,
+    arenaConfig?: { durationMinutes?: number; maxGames?: number }
 ): Promise<string> => {
     const id = generateTournamentId();
     const players: Record<string, TournamentPlayer> = {};
@@ -60,7 +62,7 @@ export const createTournament = async (
         status: 'lobby',
         timerSettings,
         currentRound: 0,
-        totalRounds,
+        totalRounds: pairingMode === 'arena' ? 0 : totalRounds,
         pairingMode,
         isPrivate,
         createdAt: Date.now(),
@@ -77,6 +79,14 @@ export const createTournament = async (
     if (expectedStartDate) tournament.expectedStartDate = expectedStartDate;
     if (timezone) tournament.timezone = timezone;
     if (kFen) tournament.kFen = kFen;
+    if (pairingMode === 'arena' && arenaConfig) {
+        if (arenaConfig.durationMinutes && arenaConfig.durationMinutes > 0) {
+            tournament.arenaDurationMinutes = arenaConfig.durationMinutes;
+        }
+        if (arenaConfig.maxGames && arenaConfig.maxGames > 0) {
+            tournament.arenaMaxGames = arenaConfig.maxGames;
+        }
+    }
 
     await db.ref(`tournaments/${id}`).set(tournament);
     return id;
@@ -134,6 +144,25 @@ export const startTournament = async (tournamentId: string): Promise<void> => {
         status: 'in_progress',
         currentRound: 1
     });
+};
+
+// Start an arena tournament. Arena pairings are generated continuously by the
+// host client (see utils/arenaRunner.ts); timed arenas also get an end timestamp.
+export const startArenaTournament = async (tournamentId: string): Promise<void> => {
+    const snap = await db.ref(`tournaments/${tournamentId}`).once('value');
+    const tournament: TournamentData | null = snap.val();
+    if (!tournament) return;
+
+    const now = Date.now();
+    const updates: Record<string, any> = {
+        status: 'in_progress',
+        currentRound: 1,
+        startedAt: now,
+    };
+    if (tournament.arenaDurationMinutes && tournament.arenaDurationMinutes > 0) {
+        updates.arenaEndsAt = now + tournament.arenaDurationMinutes * 60 * 1000;
+    }
+    await db.ref(`tournaments/${tournamentId}`).update(updates);
 };
 
 // End a tournament
@@ -211,32 +240,23 @@ export const deletePairing = async (
     round: number,
     pairingId: string
 ): Promise<void> => {
-    const snap = await db.ref(`tournaments/${tournamentId}/rounds/${round}/pairings/${pairingId}`).once('value');
-    const pairing: TournamentPairing = snap.val();
+    const tSnap = await db.ref(`tournaments/${tournamentId}`).once('value');
+    const tData: TournamentData | null = tSnap.val();
+    if (!tData) return;
+    const pairing: TournamentPairing | undefined = tData.rounds?.[round]?.pairings?.[pairingId];
     if (!pairing) return;
 
     const updates: Record<string, any> = {};
     updates[`tournaments/${tournamentId}/rounds/${round}/pairings/${pairingId}`] = null;
 
     if (pairing.status === 'finished' && pairing.result) {
-        const tSnap = await db.ref(`tournaments/${tournamentId}/players`).once('value');
-        const players = tSnap.val() || {};
-
-        if (pairing.result === '1-0') {
-            if (players[pairing.white]) {
-                updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = Math.max(0, (players[pairing.white].score || 0) - 1);
-            }
-        } else if (pairing.result === '0-1') {
-            if (pairing.black !== 'BYE' && players[pairing.black]) {
-                updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = Math.max(0, (players[pairing.black].score || 0) - 1);
-            }
-        } else if (pairing.result === '0.5-0.5') {
-            if (players[pairing.white]) {
-                updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = Math.max(0, (players[pairing.white].score || 0) - 0.5);
-            }
-            if (pairing.black !== 'BYE' && players[pairing.black]) {
-                updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = Math.max(0, (players[pairing.black].score || 0) - 0.5);
-            }
+        const players = tData.players || {};
+        const delta = getArenaScoreDelta(pairing.result, tData.pairingMode === 'arena');
+        if (delta.white > 0 && players[pairing.white]) {
+            updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = Math.max(0, (players[pairing.white].score || 0) - delta.white);
+        }
+        if (delta.black > 0 && pairing.black !== 'BYE' && players[pairing.black]) {
+            updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = Math.max(0, (players[pairing.black].score || 0) - delta.black);
         }
     }
 
@@ -249,37 +269,29 @@ export const clearAllPairings = async (
     tournamentId: string,
     round: number
 ): Promise<void> => {
-    const snap = await db.ref(`tournaments/${tournamentId}/rounds/${round}/pairings`).once('value');
-    const pairings = snap.val() || {};
+    const tSnap = await db.ref(`tournaments/${tournamentId}`).once('value');
+    const tData: TournamentData | null = tSnap.val();
+    if (!tData) return;
+
+    const pairings = tData.rounds?.[round]?.pairings || {};
     if (Object.keys(pairings).length === 0) return;
 
-    const tSnap = await db.ref(`tournaments/${tournamentId}/players`).once('value');
-    const players = tSnap.val() || {};
+    const players = tData.players || {};
+    const isArena = tData.pairingMode === 'arena';
 
     const updates: Record<string, any> = {};
     updates[`tournaments/${tournamentId}/rounds/${round}/pairings`] = null;
 
-    Object.values(pairings).forEach((pairing: any) => {
+    Object.values(pairings).forEach((pairing: TournamentPairing) => {
         if (pairing.status === 'finished' && pairing.result) {
-            if (pairing.result === '1-0') {
-                if (players[pairing.white]) {
-                    players[pairing.white].score = Math.max(0, (players[pairing.white].score || 0) - 1);
-                    updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = players[pairing.white].score;
-                }
-            } else if (pairing.result === '0-1') {
-                if (pairing.black !== 'BYE' && players[pairing.black]) {
-                    players[pairing.black].score = Math.max(0, (players[pairing.black].score || 0) - 1);
-                    updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = players[pairing.black].score;
-                }
-            } else if (pairing.result === '0.5-0.5') {
-                if (players[pairing.white]) {
-                    players[pairing.white].score = Math.max(0, (players[pairing.white].score || 0) - 0.5);
-                    updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = players[pairing.white].score;
-                }
-                if (pairing.black !== 'BYE' && players[pairing.black]) {
-                    players[pairing.black].score = Math.max(0, (players[pairing.black].score || 0) - 0.5);
-                    updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = players[pairing.black].score;
-                }
+            const delta = getArenaScoreDelta(pairing.result, isArena);
+            if (delta.white > 0 && players[pairing.white]) {
+                players[pairing.white].score = Math.max(0, (players[pairing.white].score || 0) - delta.white);
+                updates[`tournaments/${tournamentId}/players/${pairing.white}/score`] = players[pairing.white].score;
+            }
+            if (delta.black > 0 && pairing.black !== 'BYE' && players[pairing.black]) {
+                players[pairing.black].score = Math.max(0, (players[pairing.black].score || 0) - delta.black);
+                updates[`tournaments/${tournamentId}/players/${pairing.black}/score`] = players[pairing.black].score;
             }
         }
     });
