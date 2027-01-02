@@ -26,6 +26,7 @@ import { useAutoUpdate } from './utils/useAutoUpdate';
 import UpdateModal from './components/UpdateModal';
 import { getRandomChatColor, getDeterministicChatColor, DEFAULT_CHAT_COLOR } from './utils/chatColors';
 import { decideTournamentNotification, getNotificationId, getNotificationTag, notificationKeys } from './utils/notifications';
+import { advanceGameSession, cancelScheduledPremove, schedulePremoveExecution, withoutPlayerPremove } from './utils/premoveExecution';
 
 var continueGameClicks = -1;
 const formatTime = (totalSeconds: number | null | undefined): string => {
@@ -405,6 +406,21 @@ const App: React.FC = () => {
     const [pendingCommitState, setPendingCommitState] = useState<GameState | null>(null);
     const [preCommitState, setPreCommitState] = useState<GameState | null>(null);
     const preInteractionStateRef = useRef<GameState | null>(null); // Snapshot before promotion/ambiguous interaction
+    const premoveExecutionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const gameSessionRef = useRef(0);
+
+    // Clear every transient modal/pending state that must never leak into another game.
+    const resetTransientGameUiState = useCallback(() => {
+        advanceGameSession(gameSessionRef, premoveExecutionTimerRef);
+        preInteractionStateRef.current = null;
+        setShowConfirmation(null);
+        setPendingCommitState(null);
+        setPreCommitState(null);
+        setPendingMove(null);
+        setPendingPremove(null);
+        setLocalPromotionState(null);
+        setLocalAmbiguousEnPassantState(null);
+    }, []);
 
     // Menu Message State
     const [menuMessage, setMenuMessage] = useState<{ text: string, type: 'info' | 'error' } | null>(null);
@@ -1894,6 +1910,7 @@ const App: React.FC = () => {
         };
 
         if (!dontLoad) {
+            resetTransientGameUiState();
             loadGameState(initialGameState);
             setDisplayedTime(initialPlayerTimes);
             setSelectedPiece(null); setValidMoves([]); setHistory([initialGameState]);
@@ -1907,11 +1924,12 @@ const App: React.FC = () => {
             setDraggedPiece(null);
         }
         return initialGameState;
-    }, [loadGameState]);
+    }, [loadGameState, resetTransientGameUiState]);
 
     //spectate functie
     const handleOnlineSpectate = useCallback((id: string) => {
         console.log(id);
+        resetTransientGameUiState();
         setGameId(id);
         const ref = db.ref(`games/${id}`);
         setGameRef(ref);
@@ -1928,10 +1946,11 @@ const App: React.FC = () => {
         setDraggedPiece(null);
         setActiveTab('controls');
         setReviewingHistoryIndex(null);
-    }, []);
+    }, [resetTransientGameUiState]);
 
     const handleOnlineGameStart = useCallback((id: string, color: Color) => {
         console.log(id);
+        resetTransientGameUiState();
         setMyOnlineColor(color);
         setGameId(id);
         const ref = db.ref(`games/${id}`);
@@ -1947,7 +1966,7 @@ const App: React.FC = () => {
         setActiveTab('controls');
         setReviewingHistoryIndex(null);
         setReviewingGame(null);
-    }, []);
+    }, [resetTransientGameUiState]);
 
     // Background Global Monitor for Low Time "Warping" & Lobby Data Sync
     useEffect(() => {
@@ -2228,6 +2247,7 @@ const App: React.FC = () => {
         if (gameRef) gameRef.off();
         setGameRef(null);
         setShowLocalSetup(false);
+        resetTransientGameUiState();
         randomizeNextGameColor();
         setChatMessages([]);
         setSpectatorChatMessages([]);
@@ -2235,7 +2255,7 @@ const App: React.FC = () => {
         setGameTournamentRound(null);
         setGameTournamentPairingId(null);
         setReviewingHistoryIndex(null);
-    }, [gameId, myOnlineColor, currentUser, randomizeNextGameColor, gameMode, status, gameRef, timerSettings, ratingCategory, analysisReturnTo, lobbyView, reviewingGame, gameTournamentId]);
+    }, [gameId, myOnlineColor, currentUser, randomizeNextGameColor, gameMode, status, gameRef, timerSettings, ratingCategory, analysisReturnTo, lobbyView, reviewingGame, gameTournamentId, resetTransientGameUiState]);
 
     const handleStartOnline = () => {
         if (currentUser) {
@@ -2830,24 +2850,44 @@ const App: React.FC = () => {
 
     // Premove execution logic
     useEffect(() => {
-        const myPremove = myOnlineColor && premoves && premoves[myOnlineColor];
+        cancelScheduledPremove(premoveExecutionTimerRef);
 
-        if (myPremove && turn === myOnlineColor && status === 'playing') {
-            if (gameRef && myOnlineColor) {
-                gameRef.child('premoves').child(myOnlineColor).remove(() => { });
+        const myColor = myOnlineColor;
+        const myPremove = myColor ? premoves?.[myColor] : null;
+
+        if (myPremove && myColor && turn === myColor && status === 'playing') {
+            if (gameRef) {
+                gameRef.child('premoves').child(myColor).remove(() => { });
             }
 
             const piece = board[myPremove.from.row]?.[myPremove.from.col];
-            if (piece && piece.color === myOnlineColor) {
+            if (piece && piece.color === myColor) {
                 const moves = getValidMoves(board, myPremove.from, enPassantTarget, true);
                 if (moves.some(m => m.row === myPremove.to.row && m.col === myPremove.to.col)) {
-                    setTimeout(() => {
+                    schedulePremoveExecution(premoveExecutionTimerRef, gameSessionRef, 100, () => {
                         dragOriginRef.current = relocateDragOriginForPremove(dragOriginRef.current, myPremove);
+
+                        // Consume the premove locally before committing. If the move opens a
+                        // confirmation modal, cancelling it must not restore the premove and
+                        // schedule another execution.
+                        const currentState = gameStateRef.current;
+                        if (currentState) {
+                            const consumedState = withoutPlayerPremove(currentState, myColor);
+                            if (consumedState !== currentState) {
+                                gameStateRef.current = consumedState;
+                                setPremoves(consumedState.premoves);
+                            }
+                        }
+
                         movePiece(myPremove.from, myPremove.to, { isPremove: false, forcePower: myPremove.isForcePower });
-                    }, 100);
+                    });
                 }
             }
         }
+
+        return () => {
+            cancelScheduledPremove(premoveExecutionTimerRef);
+        };
     }, [turn, board, status, myOnlineColor, enPassantTarget, movePiece, premoves, gameRef]);
 
     useEffect(() => {
@@ -4738,12 +4778,13 @@ const App: React.FC = () => {
                     onCancel={() => {
                         if (showConfirmation === 'move' && preCommitState) {
                             loadGameState(preCommitState);
-                            setPendingCommitState(null);
-                            setPreCommitState(null);
                         }
                         if (showConfirmation === 'premove') {
                             setPendingPremove(null);
                         }
+                        preInteractionStateRef.current = null;
+                        setPendingCommitState(null);
+                        setPreCommitState(null);
                         setShowConfirmation(null);
                         setPendingMove(null);
                     }}
