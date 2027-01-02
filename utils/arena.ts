@@ -9,6 +9,7 @@ import {
 // Arena scoring: win = 2, draw = 1, loss = 0.
 export const ARENA_WIN_POINTS = 2;
 export const ARENA_DRAW_POINTS = 1;
+export const ARENA_REMATCH_COOLDOWN_MS = 30_000;
 
 /**
  * Score change for a finished pairing. Arena tournaments use the classic
@@ -116,14 +117,19 @@ export interface ArenaPairingProposal {
 /**
  * Generate arena pairings for all currently available players.
  * Players are paired greedily by score (highest first), avoiding rematches when
- * possible, and colors are balanced using previous color history.
- * An odd player out simply waits for the next pairing cycle.
+ * possible and enforcing a short cooldown after the same players finish a game.
+ * Colors are balanced using previous color history. Players without an eligible
+ * opponent wait for the next pairing cycle.
  */
-export const generateArenaPairings = (tournament: TournamentData): ArenaPairingProposal[] => {
+export const generateArenaPairings = (
+    tournament: TournamentData,
+    now = Date.now()
+): ArenaPairingProposal[] => {
     const available = getArenaAvailablePlayers(tournament);
     if (available.length < 2) return [];
 
     const meetings: Record<string, Record<string, number>> = {};
+    const lastFinishedMeetingAt: Record<string, Record<string, number>> = {};
     const colorBalance: Record<string, number> = {}; // +1 per white game, -1 per black game
 
     getAllPairings(tournament.rounds).forEach((pairing) => {
@@ -134,6 +140,24 @@ export const generateArenaPairings = (tournament: TournamentData): ArenaPairingP
         meetings[pairing.black][pairing.white] = (meetings[pairing.black][pairing.white] || 0) + 1;
         colorBalance[pairing.white] = (colorBalance[pairing.white] || 0) + 1;
         colorBalance[pairing.black] = (colorBalance[pairing.black] || 0) - 1;
+
+        if (pairing.status === 'finished') {
+            // Legacy pairings may not have finishedAt, so use createdAt as a
+            // best-effort fallback rather than letting an old record block play.
+            const finishedAt = pairing.finishedAt ?? pairing.createdAt;
+            if (finishedAt !== undefined) {
+                lastFinishedMeetingAt[pairing.white] = lastFinishedMeetingAt[pairing.white] || {};
+                lastFinishedMeetingAt[pairing.black] = lastFinishedMeetingAt[pairing.black] || {};
+                lastFinishedMeetingAt[pairing.white][pairing.black] = Math.max(
+                    lastFinishedMeetingAt[pairing.white][pairing.black] || 0,
+                    finishedAt
+                );
+                lastFinishedMeetingAt[pairing.black][pairing.white] = Math.max(
+                    lastFinishedMeetingAt[pairing.black][pairing.white] || 0,
+                    finishedAt
+                );
+            }
+        }
     });
 
     const remaining = [...available].sort((a, b) => {
@@ -152,6 +176,8 @@ export const generateArenaPairings = (tournament: TournamentData): ArenaPairingP
         for (let i = 0; i < remaining.length; i++) {
             const p2 = remaining[i];
             const played = meetings[p1.playerId]?.[p2.playerId] || 0;
+            const lastPlayedAt = lastFinishedMeetingAt[p1.playerId]?.[p2.playerId];
+            if (lastPlayedAt !== undefined && now - lastPlayedAt < ARENA_REMATCH_COOLDOWN_MS) continue;
             if (played === 0) {
                 // Closest score among fresh opponents (list is sorted by score).
                 opponentIndex = i;
@@ -162,7 +188,7 @@ export const generateArenaPairings = (tournament: TournamentData): ArenaPairingP
                 opponentIndex = i;
             }
         }
-        if (opponentIndex < 0) break;
+        if (opponentIndex < 0) continue;
 
         const [p2] = remaining.splice(opponentIndex, 1);
 

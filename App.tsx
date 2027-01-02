@@ -1610,7 +1610,8 @@ const App: React.FC = () => {
 
                             await updatePairing(finalState.tournamentId, finalState.tournamentRound, finalState.tournamentPairingId, {
                                 result: tournamentResult,
-                                status: 'finished'
+                                status: 'finished',
+                                finishedAt: Date.now()
                             });
 
                             // Update scores using an atomic update (only non-zero changes to comply with security rules)

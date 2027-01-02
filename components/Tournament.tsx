@@ -446,7 +446,8 @@ const Tournament: React.FC<TournamentProps> = ({
 
         await updatePairing(activeTournament.id, currentRound, pairing.id, {
             result,
-            status: 'finished'
+            status: 'finished',
+            finishedAt: Date.now()
         });
 
         // Update scores via a single transaction/update to ensure consistency
@@ -520,7 +521,8 @@ const Tournament: React.FC<TournamentProps> = ({
                     if (winnerId !== 'BYE') {
                         await updatePairing(activeTournament.id, parseInt(roundNum), pairingId, {
                             result,
-                            status: 'finished'
+                            status: 'finished',
+                            finishedAt: Date.now()
                         });
                         const delta = getArenaScoreDelta(result, isArena);
                         const winnerPoints = winnerId === p.white ? delta.white : delta.black;

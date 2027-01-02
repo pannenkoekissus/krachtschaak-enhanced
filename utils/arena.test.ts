@@ -4,6 +4,7 @@ import {
     formatArenaCountdown,
     formatArenaTimeLimit,
     generateArenaPairings,
+    ARENA_REMATCH_COOLDOWN_MS,
     getActiveArenaPairingForPlayer,
     getArenaAvailablePlayers,
     getArenaScoreDelta,
@@ -166,6 +167,32 @@ describe('generateArenaPairings', () => {
         const pairings = generateArenaPairings(t);
         expect(pairings).toHaveLength(1);
         expect(new Set([pairings[0].white, pairings[0].black])).toEqual(new Set(['A', 'C']));
+    });
+
+    it('puts a finished opponent pair on cooldown, but still pairs them with others', () => {
+        const recentRematch = { ...pairing('p1', 'A', 'B'), finishedAt: 1_000 };
+        const t = tournament({
+            players: {
+                A: player('A'),
+                B: player('B'),
+                C: player('C'),
+            },
+            rounds: roundOf([recentRematch]),
+        });
+
+        const proposals = generateArenaPairings(t, 1_000 + ARENA_REMATCH_COOLDOWN_MS - 1);
+        expect(proposals).toHaveLength(1);
+        expect(new Set([proposals[0].white, proposals[0].black])).toEqual(new Set(['A', 'C']));
+    });
+
+    it('allows the same pair again once the cooldown expires', () => {
+        const recentRematch = { ...pairing('p1', 'A', 'B'), finishedAt: 1_000 };
+        const t = tournament({
+            players: { A: player('A'), B: player('B') },
+            rounds: roundOf([recentRematch]),
+        });
+
+        expect(generateArenaPairings(t, 1_000 + ARENA_REMATCH_COOLDOWN_MS)).toHaveLength(1);
     });
 
     it('balances colors using previous games', () => {

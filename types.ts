@@ -240,6 +240,7 @@ export interface TournamentPairing {
   result: PairingResult;
   status: PairingStatus;
   createdAt?: number;
+  finishedAt?: number;
 }
 
 export interface TournamentRound {
