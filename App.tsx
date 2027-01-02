@@ -220,6 +220,8 @@ const App: React.FC = () => {
     };
     const [rejoinCountdown, setRejoinCountdown] = useState<number | null>(null);
     const [activeTournamentId, setActiveTournamentId] = useState<string | null>(null);
+    const [dismissedTournamentGameId, setDismissedTournamentGameId] = useState<string | null>(null);
+    const dismissedTournamentGameIdRef = useRef<string | null>(null);
     const [gameTournamentId, setGameTournamentId] = useState<string | null>(null);
     const [gameTournamentRound, setGameTournamentRound] = useState<number | null>(null);
     const [gameTournamentPairingId, setGameTournamentPairingId] = useState<string | null>(null);
@@ -2079,7 +2081,11 @@ const App: React.FC = () => {
                         // Automatically warp to a tournament game when it starts (status === 'playing' & tournamentId exists),
                         // provided the user is not currently in an active, un-ended game.
                         // This allows warping even when the user is on the Game Over screen of the previous game or in lobby/menu.
-                        if (gameData.status === 'playing' && gameData.tournamentId) {
+                        if (
+                            gameData.status === 'playing' &&
+                            gameData.tournamentId &&
+                            gid !== dismissedTournamentGameIdRef.current
+                        ) {
                             const isCurrentGameOver = statusRef.current !== 'playing' &&
                                                      statusRef.current !== 'waiting' &&
                                                      statusRef.current !== 'promotion' &&
@@ -2232,6 +2238,10 @@ const App: React.FC = () => {
 
     const handleBackToMenu = useCallback(async () => {
         const localStatus = statusRef.current;
+        if (gameMode === 'online_playing' && gameId && (gameStateRef.current?.tournamentId || gameTournamentId)) {
+            dismissedTournamentGameIdRef.current = gameId;
+            setDismissedTournamentGameId(gameId);
+        }
         if (currentUser && gameMode === 'online_playing' && localStatus === 'playing' && gameRef) {
             const isExempt = ratingCategory === RatingCategory.Daily || ratingCategory === RatingCategory.Unlimited;
             if (!isExempt) {
@@ -4410,9 +4420,14 @@ const App: React.FC = () => {
                     displayName={currentUser?.displayName || 'Guest'}
                     myRatings={myRatings || {}}
                     activeTournamentId={activeTournamentId}
+                    dismissedGameId={dismissedTournamentGameId}
                     onTournamentJoined={setActiveTournamentId}
                     getInitialGameState={resetGame}
                     onGameStart={(gameId, playerColor) => {
+                        if (dismissedTournamentGameIdRef.current === gameId) {
+                            dismissedTournamentGameIdRef.current = null;
+                            setDismissedTournamentGameId(null);
+                        }
                         handleOnlineGameStart(gameId, playerColor);
                     }}
                     onSpectate={(gameId) => {

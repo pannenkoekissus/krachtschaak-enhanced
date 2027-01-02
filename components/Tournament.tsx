@@ -27,6 +27,7 @@ interface TournamentProps {
     getInitialGameState: (mode: 'online_playing', settings: TimerSettings, dontLoad: boolean, isRated: boolean) => GameState;
     myRatings: any;
     activeTournamentId?: string | null;
+    dismissedGameId: string | null;
     onTournamentJoined: (id: string | null) => void;
     onViewPosition?: (kFen: string) => void;
 }
@@ -36,7 +37,7 @@ type ListTab = 'my_active' | 'active' | 'history' | 'public_history';
 
 const Tournament: React.FC<TournamentProps> = ({
     userId, displayName, onBack, onGameStart, getInitialGameState, myRatings,
-    activeTournamentId, onTournamentJoined, onSpectate, onViewPosition
+    activeTournamentId, dismissedGameId, onTournamentJoined, onSpectate, onViewPosition
 }) => {
     const [view, setView] = useState<TournamentView>('list');
     const [tournaments, setTournaments] = useState<TournamentData[]>([]);
@@ -190,7 +191,8 @@ const Tournament: React.FC<TournamentProps> = ({
         return () => window.clearInterval(interval);
     }, [isArenaTournament, activeTournament?.status, activeTournament?.arenaEndsAt, activeTournament?.id]);
 
-    // AUTO-WARP LOGIC: Listen for new pairings involving me
+    // AUTO-WARP LOGIC: Listen for pairings involving me, except the specific
+    // game the player explicitly returned from.
     useEffect(() => {
         if (!activeTournament || !isActivePlayer) return;
 
@@ -198,7 +200,7 @@ const Tournament: React.FC<TournamentProps> = ({
         const pairings = activeTournament.rounds?.[currentRound]?.pairings || {};
 
         Object.values(pairings).forEach((pairing: TournamentPairing) => {
-            if (pairing.status === 'playing' && pairing.gameId) {
+            if (pairing.status === 'playing' && pairing.gameId && pairing.gameId !== dismissedGameId) {
                 if (pairing.white === myPlayerId) {
                     onGameStart(pairing.gameId, Color.White);
                 } else if (pairing.black === myPlayerId) {
@@ -206,7 +208,7 @@ const Tournament: React.FC<TournamentProps> = ({
                 }
             }
         });
-    }, [activeTournament, isActivePlayer, myPlayerId, onGameStart]);
+    }, [dismissedGameId, activeTournament, isActivePlayer, myPlayerId, onGameStart]);
 
     const currentRound = activeTournament?.currentRound || 0;
     const currentRoundData = activeTournament?.rounds?.[currentRound] || null;
