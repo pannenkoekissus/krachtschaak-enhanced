@@ -25,6 +25,7 @@ import useOnlineStatus from './utils/useOnlineStatus';
 import { useAutoUpdate } from './utils/useAutoUpdate';
 import UpdateModal from './components/UpdateModal';
 import { getRandomChatColor, getDeterministicChatColor, DEFAULT_CHAT_COLOR } from './utils/chatColors';
+import { decideTournamentNotification, getNotificationId, getNotificationTag, notificationKeys } from './utils/notifications';
 
 var continueGameClicks = -1;
 const formatTime = (totalSeconds: number | null | undefined): string => {
@@ -54,6 +55,54 @@ const formatTimerSettingText = (settings: TimerSettings) => {
     if (!settings) return 'Unlimited';
     if ('daysPerMove' in settings) return `${settings.daysPerMove} day${settings.daysPerMove > 1 ? 's' : ''} / move`;
     return `${settings.initialTime / 60} min | ${settings.increment} sec`;
+};
+
+const showBrowserNotification = (eventKey: string, title: string, body: string): boolean => {
+    if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+            new Notification(title, { body, tag: getNotificationTag(eventKey) });
+            return true;
+        } catch (e) {
+            console.warn('Browser Notification constructor failed, falling back to Capacitor:', e);
+        }
+    }
+    return false;
+};
+
+const scheduleNativeNotification = async (
+    eventKey: string,
+    title: string,
+    body: string,
+    at?: number
+): Promise<boolean> => {
+    const capLocal = await import('@capacitor/local-notifications').catch(() => null);
+    if (!capLocal || !capLocal.LocalNotifications) return false;
+
+    const id = getNotificationId(eventKey);
+    try {
+        // Reuse the same id and cancel first so retries replace an existing
+        // scheduled/delivered notification instead of stacking duplicates.
+        await capLocal.LocalNotifications.cancel({ notifications: [{ id }] }).catch(() => { });
+        await capLocal.LocalNotifications.schedule({
+            notifications: [
+                {
+                    title,
+                    body,
+                    id,
+                    schedule: { at: new Date(at ?? Date.now() + 1000) }
+                }
+            ]
+        });
+        return true;
+    } catch (e) {
+        console.error('Failed to schedule local notification', e);
+        return false;
+    }
+};
+
+const showNotificationNow = async (eventKey: string, title: string, body: string): Promise<boolean> => {
+    if (showBrowserNotification(eventKey, title, body)) return true;
+    return scheduleNativeNotification(eventKey, title, body);
 };
 
 
@@ -430,127 +479,146 @@ const App: React.FC = () => {
                 const userFlags = notificationFlags.split(',').map(s => s.trim().toLowerCase()).filter(s => s);
 
                 let notifiedStr = localStorage.getItem('notifiedTournaments');
-                let notified = notifiedStr ? JSON.parse(notifiedStr) : {};
+                let notified: Record<string, boolean> = notifiedStr ? JSON.parse(notifiedStr) : {};
                 let changed = false;
 
                 let scheduledStr = localStorage.getItem('scheduledTournaments');
-                let scheduled = scheduledStr ? JSON.parse(scheduledStr) : {};
+                let scheduled: Record<string, number> = scheduledStr ? JSON.parse(scheduledStr) : {};
                 let changedScheduled = false;
 
                 const capLocal = await import('@capacitor/local-notifications').catch(() => null);
+                const localNotifications = capLocal?.LocalNotifications ?? null;
+                const canScheduleLocal = !!localNotifications;
+
+                const applyDecisionState = (
+                    tournamentId: string,
+                    decision: { nextNotified: boolean; nextScheduledAt: number | null }
+                ) => {
+                    if (decision.nextScheduledAt === null) {
+                        if (scheduled[tournamentId] !== undefined) {
+                            delete scheduled[tournamentId];
+                            changedScheduled = true;
+                        }
+                    } else if (scheduled[tournamentId] !== decision.nextScheduledAt) {
+                        scheduled[tournamentId] = decision.nextScheduledAt;
+                        changedScheduled = true;
+                    }
+
+                    if (decision.nextNotified) {
+                        if (!notified[tournamentId]) {
+                            notified[tournamentId] = true;
+                            changed = true;
+                        }
+                    } else if (notified[tournamentId]) {
+                        delete notified[tournamentId];
+                        changed = true;
+                    }
+                };
 
                 for (const t of activeTournaments) {
-                    if (t.expectedStartDate) {
-                        let timeUntilStart = 0;
-                        if (typeof t.expectedStartDate === 'number') {
-                            timeUntilStart = t.expectedStartDate - now;
-                        } else {
-                            const expectedTs = new Date(t.expectedStartDate).getTime();
-                            const tz = t.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-                            try {
-                                const nowInTzStr = new Date().toLocaleString("en-US", { timeZone: tz, hour12: false });
-                                const nowInTz = new Date(nowInTzStr).getTime();
-                                timeUntilStart = expectedTs - nowInTz;
-                            } catch (e) {
-                                // Fallback if timezone is invalid
-                                timeUntilStart = expectedTs - now;
-                            }
+                    if (!t.id || !t.expectedStartDate) continue;
+
+                    let timeUntilStart = 0;
+                    if (typeof t.expectedStartDate === 'number') {
+                        timeUntilStart = t.expectedStartDate - now;
+                    } else {
+                        const expectedTs = new Date(t.expectedStartDate).getTime();
+                        const tz = t.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+                        try {
+                            const nowInTzStr = new Date().toLocaleString("en-US", { timeZone: tz, hour12: false });
+                            const nowInTz = new Date(nowInTzStr).getTime();
+                            timeUntilStart = expectedTs - nowInTz;
+                        } catch (e) {
+                            // Fallback if timezone is invalid
+                            timeUntilStart = expectedTs - now;
                         }
+                    }
 
-                        const startTime = now + timeUntilStart;
-                        const notificationTime = startTime - oneHour;
+                    const startTime = now + timeUntilStart;
+                    const notificationTime = startTime - oneHour;
 
-                        // If notification time is in the future, pre-schedule it
-                        if (notificationTime > now) {
-                            if (!scheduled[t.id] || Math.abs(scheduled[t.id] - notificationTime) > 5000) {
-                                let shouldNotify = true;
-                                if (userFlags.length > 0) {
-                                    const tFlags = (t.flags || []).map((f: string) => f.toLowerCase());
-                                    shouldNotify = userFlags.some(f => tFlags.includes(f));
-                                }
+                    let shouldNotify = true;
+                    if (userFlags.length > 0) {
+                        const tFlags = (t.flags || []).map((f: string) => f.toLowerCase());
+                        shouldNotify = userFlags.some(f => tFlags.includes(f));
+                    }
 
-                                if (shouldNotify && capLocal && capLocal.LocalNotifications) {
-                                    try {
-                                        const numericId = Math.abs(t.id.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)) % 1000000;
+                    const decision = decideTournamentNotification({
+                        id: t.id,
+                        name: t.name,
+                        notificationTime,
+                        timeUntilStart,
+                        shouldNotify,
+                        now,
+                        scheduledAt: scheduled[t.id] ?? null,
+                        alreadyNotified: !!notified[t.id],
+                        canScheduleLocal,
+                    });
+                    const action = decision.action;
+                    let actionSucceeded = true;
 
-                                        // Cancel previous one if it exists to avoid duplicates
-                                        await capLocal.LocalNotifications.cancel({
-                                            notifications: [{ id: numericId }]
-                                        }).catch(() => { });
-
-                                        await capLocal.LocalNotifications.schedule({
-                                            notifications: [
-                                                {
-                                                    title: `Tournament Starting Soon!`,
-                                                    body: `${t.name} is starting in less than 1 hour.`,
-                                                    id: numericId,
-                                                    schedule: { at: new Date(notificationTime) }
-                                                }
-                                            ]
-                                        });
-
-                                        scheduled[t.id] = notificationTime;
-                                        changedScheduled = true;
-                                    } catch (e) {
-                                        console.error('Failed to schedule local notification', e);
-                                    }
-                                }
+                    if (action.type === 'cancel') {
+                        if (localNotifications) {
+                            await localNotifications.cancel({
+                                notifications: [{ id: action.numericId }]
+                            }).catch(() => { });
+                        }
+                    } else if (action.type === 'schedule') {
+                        if (localNotifications) {
+                            try {
+                                await localNotifications.cancel({
+                                    notifications: [{ id: action.numericId }]
+                                }).catch(() => { });
+                                await localNotifications.schedule({
+                                    notifications: [
+                                        {
+                                            title: action.title,
+                                            body: action.body,
+                                            id: action.numericId,
+                                            schedule: { at: new Date(action.at) }
+                                        }
+                                    ]
+                                });
+                            } catch (e) {
+                                console.error('Failed to schedule local notification', e);
+                                actionSucceeded = false;
                             }
-                        } else if (timeUntilStart > 0 && timeUntilStart <= oneHour && !notified[t.id]) {
-                            // Immediately notify if starts in < 1 hour and not notified yet
-                            let shouldNotify = true;
-                            if (userFlags.length > 0) {
-                                const tFlags = (t.flags || []).map((f: string) => f.toLowerCase());
-                                shouldNotify = userFlags.some(f => tFlags.includes(f));
-                            }
+                        } else {
+                            actionSucceeded = false;
+                        }
+                    } else if (action.type === 'show') {
+                        if (localNotifications) {
+                            // Remove any stale scheduled notification under the same id first.
+                            await localNotifications.cancel({
+                                notifications: [{ id: action.numericId }]
+                            }).catch(() => { });
+                        }
+                        actionSucceeded = await showNotificationNow(action.eventKey, action.title, action.body);
+                    }
 
-                            if (shouldNotify) {
-                                notified[t.id] = true;
-                                changed = true;
-
-                                const title = `Tournament Starting Soon!`;
-                                const body = `${t.name} is starting in less than 1 hour.`;
-
-                                let webNotificationSuccess = false;
-                                if ('Notification' in window && Notification.permission === 'granted') {
-                                    try {
-                                        new Notification(title, { body });
-                                        webNotificationSuccess = true;
-                                    } catch (e) {
-                                        console.warn('Browser Notification constructor failed, falling back to Capacitor:', e);
-                                    }
-                                }
-
-                                if (!webNotificationSuccess && capLocal && capLocal.LocalNotifications) {
-                                    try {
-                                        const numericId = Math.abs(t.id.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)) % 1000000;
-                                        await capLocal.LocalNotifications.schedule({
-                                            notifications: [
-                                                {
-                                                    title: title,
-                                                    body: body,
-                                                    id: numericId,
-                                                    schedule: { at: new Date(Date.now() + 1000) }
-                                                }
-                                            ]
-                                        });
-                                    } catch (e) {
-                                        console.error('Failed to schedule local notification', e);
-                                    }
-                                }
-                            }
+                    if (actionSucceeded) {
+                        applyDecisionState(t.id, decision);
+                    } else {
+                        // Leave state untouched/retryable so a later check can deliver it.
+                        if (scheduled[t.id] !== undefined) {
+                            delete scheduled[t.id];
+                            changedScheduled = true;
+                        }
+                        if (notified[t.id]) {
+                            delete notified[t.id];
+                            changed = true;
                         }
                     }
                 }
 
-                // Cleanup scheduled notifications for tournaments that are no longer active/lobby
-                const activeIds = activeTournaments.map(t => t.id);
+                // Cleanup scheduled/notified state for tournaments that are no longer active/lobby
+                const activeIds = new Set(activeTournaments.map(t => t.id).filter(Boolean));
                 for (const scheduledId of Object.keys(scheduled)) {
-                    if (!activeIds.includes(scheduledId)) {
-                        if (capLocal && capLocal.LocalNotifications) {
+                    if (!activeIds.has(scheduledId)) {
+                        if (localNotifications) {
                             try {
-                                const numericId = Math.abs(scheduledId.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)) % 1000000;
-                                await capLocal.LocalNotifications.cancel({
+                                const numericId = getNotificationId(notificationKeys.tournament(scheduledId));
+                                await localNotifications.cancel({
                                     notifications: [{ id: numericId }]
                                 }).catch(() => { });
                             } catch (e) {
@@ -559,6 +627,12 @@ const App: React.FC = () => {
                         }
                         delete scheduled[scheduledId];
                         changedScheduled = true;
+                    }
+                }
+                for (const notifiedId of Object.keys(notified)) {
+                    if (!activeIds.has(notifiedId)) {
+                        delete notified[notifiedId];
+                        changed = true;
                     }
                 }
 
@@ -853,33 +927,7 @@ const App: React.FC = () => {
                         const title = `Your turn!`;
                         const body = `It is your turn against ${opponentName} in a ${ratingCat} game.`;
 
-                        // Send browser notification
-                        let webNotificationSuccess = false;
-                        if ('Notification' in window && Notification.permission === 'granted') {
-                            try {
-                                new Notification(title, { body });
-                                webNotificationSuccess = true;
-                            } catch (e) {
-                                console.warn('Browser Notification constructor failed, falling back to Capacitor:', e);
-                            }
-                        }
-
-                        if (!webNotificationSuccess) {// Send Capacitor local notification
-                            import('@capacitor/local-notifications').then((capLocal) => {
-                                if (capLocal && capLocal.LocalNotifications) {
-                                    capLocal.LocalNotifications.schedule({
-                                        notifications: [
-                                            {
-                                                title: title,
-                                                body: body,
-                                                id: Math.floor(Math.random() * 1000000),
-                                                schedule: { at: new Date(Date.now() + 1000) }
-                                            }
-                                        ]
-                                    }).catch(e => console.error('Failed to schedule local notification', e));
-                                }
-                            }).catch(() => { });
-                        }
+                        void showNotificationNow(notificationKeys.turn(gameId), title, body);
                     }
                 }
             }
@@ -916,9 +964,12 @@ const App: React.FC = () => {
                     });
                 }
 
-                // If user wants notifications, try to register periodic sync
+                // If user wants notifications, try to register periodic sync.
+                // Native Capacitor apps already use local notifications; avoid the
+                // service worker sending a second copy.
+                const isCapacitorNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
                 const wantsNotifications = notificationsEnabled || notifyTurnCorrespondence || notifyDirectChallenges || notifyOpenChallenges;
-                if (wantsNotifications && 'periodicSync' in registration) {
+                if (wantsNotifications && !isCapacitorNative && 'periodicSync' in registration) {
                     navigator.permissions.query({
                         name: 'periodic-background-sync' as any
                     }).then((permissionStatus) => {
@@ -980,31 +1031,7 @@ const App: React.FC = () => {
                     const title = `Direct Challenge Received!`;
                     const body = `${challengerName} has challenged you to a ${ratingCat} game.`;
 
-                    let webNotificationSuccess = false;
-                    if ('Notification' in window && Notification.permission === 'granted') {
-                        try {
-                            new Notification(title, { body });
-                            webNotificationSuccess = true;
-                        } catch (e) {
-                            console.warn('Browser Notification constructor failed, falling back to Capacitor:', e);
-                        }
-                    }
-                    if (!webNotificationSuccess) {
-                        import('@capacitor/local-notifications').then((capLocal) => {
-                            if (capLocal && capLocal.LocalNotifications) {
-                                capLocal.LocalNotifications.schedule({
-                                    notifications: [
-                                        {
-                                            title: title,
-                                            body: body,
-                                            id: Math.floor(Math.random() * 1000000),
-                                            schedule: { at: new Date(Date.now() + 1000) }
-                                        }
-                                    ]
-                                }).catch(e => console.error('Failed to schedule local notification', e));
-                            }
-                        }).catch(() => { });
-                    }
+                    void showNotificationNow(notificationKeys.directChallenge(challenge.id), title, body);
                 }
             }
         });
@@ -1067,32 +1094,7 @@ const App: React.FC = () => {
                                 const title = `New Open Challenge!`;
                                 const body = `${creatorName} is waiting to play a ${ratingCat} game.`;
 
-                                let webNotificationSuccess = false;
-                                if ('Notification' in window && Notification.permission === 'granted') {
-                                    try {
-                                        new Notification(title, { body });
-                                        webNotificationSuccess = true;
-                                    } catch (e) {
-                                        console.warn('Browser Notification constructor failed, falling back to Capacitor:', e);
-                                    }
-                                }
-
-                                if (!webNotificationSuccess) {
-                                    import('@capacitor/local-notifications').then((capLocal) => {
-                                        if (capLocal && capLocal.LocalNotifications) {
-                                            capLocal.LocalNotifications.schedule({
-                                                notifications: [
-                                                    {
-                                                        title: title,
-                                                        body: body,
-                                                        id: Math.floor(Math.random() * 1000000),
-                                                        schedule: { at: new Date(Date.now() + 1000) }
-                                                    }
-                                                ]
-                                            }).catch(e => console.error('Failed to schedule local notification', e));
-                                        }
-                                    }).catch(() => { });
-                                }
+                                void showNotificationNow(notificationKeys.openChallenge(gameId), title, body);
                             }
                         }
                     }

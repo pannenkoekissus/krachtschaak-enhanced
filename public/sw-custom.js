@@ -96,7 +96,8 @@ async function checkNotifications() {
                                     self.registration.showNotification('Tournament Starting Soon!', {
                                         body: `${t.name} is starting in less than 1 hour.`,
                                         icon: '/icons/icon-192.png',
-                                        badge: '/icons/icon-192.png'
+                                        badge: '/icons/icon-192.png',
+                                        tag: `krachtschaak-tournament:${id}`
                                     });
                                 }
                             }
@@ -149,7 +150,8 @@ async function checkNotifications() {
                                             self.registration.showNotification('Your turn!', {
                                                 body: `It is your turn against ${opponentName} in a ${ratingCat} game.`,
                                                 icon: '/icons/icon-192.png',
-                                                badge: '/icons/icon-192.png'
+                                                badge: '/icons/icon-192.png',
+                                                tag: `krachtschaak-turn:${gameId}`
                                             });
                                         }
                                     }
@@ -208,7 +210,8 @@ async function checkNotifications() {
                                 self.registration.showNotification('Direct Challenge Received!', {
                                     body: `${challengerName} has challenged you to a ${ratingCat} game.`,
                                     icon: '/icons/icon-192.png',
-                                    badge: '/icons/icon-192.png'
+                                    badge: '/icons/icon-192.png',
+                                    tag: `krachtschaak-direct:${id}`
                                 });
                             }
                         }
@@ -255,7 +258,8 @@ async function checkNotifications() {
                                     self.registration.showNotification('New Open Challenge!', {
                                         body: `${creatorName} is waiting to play a ${ratingCat} game.`,
                                         icon: '/icons/icon-192.png',
-                                        badge: '/icons/icon-192.png'
+                                        badge: '/icons/icon-192.png',
+                                        tag: `krachtschaak-open:${id}`
                                     });
                                 }
                             }
